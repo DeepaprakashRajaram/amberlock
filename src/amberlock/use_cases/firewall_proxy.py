@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from amberlock.domain.approvals import HitlApprovalAuthority
 from amberlock.domain.invariants import (
     build_secret_variants,
     compute_next_taint_state,
     detect_lineage_leak,
     extract_secret_values,
+    validate_s3_write_target,
     verify_schema_hash,
 )
 from amberlock.domain.models import (
@@ -43,6 +45,7 @@ class FirewallProxy:
         policy_engine: PolicyEnginePort,
         aws_tools: ProtectedAwsToolsPort,
         lineage_store: SecretLineagePort | None = None,
+        approval_authority: HitlApprovalAuthority | None = None,
         enforcement_mode: str = "enforce",
         allowed_s3_write_prefixes: tuple[str, ...] = ("internal-", "company-safe-"),
     ) -> None:
@@ -55,6 +58,7 @@ class FirewallProxy:
         self._policy = policy_engine
         self._tools = aws_tools
         self._lineage = lineage_store
+        self._approvals = approval_authority
         self._enforcement_mode = enforcement_mode
         self._allowed_s3_prefixes = allowed_s3_write_prefixes
 
@@ -167,24 +171,23 @@ class FirewallProxy:
                     taint_before,
                 )
 
-            # Gate 1B: Argument-level S3 destination scoping (blocks attacker/external buckets even when CLEAN)
+            # Gate 1B: Argument-level S3 bucket naming, prefix & key-traversal scoping
             if tool_def.tool_name == "aws_s3_put_object":
-                bucket = str(request.arguments.get("bucket", "")).strip()
-                if not any(bucket.startswith(prefix) for prefix in self._allowed_s3_prefixes):
+                bucket = str(request.arguments.get("bucket", ""))
+                obj_key = str(request.arguments.get("key", ""))
+                s3_ok, s3_reason = validate_s3_write_target(bucket, obj_key, self._allowed_s3_prefixes)
+                if not s3_ok:
                     return self._block(
                         request,
                         GateName.ARGUMENT_POLICY,
-                        (
-                            f"S3 destination bucket '{bucket}' violates allowed write prefixes "
-                            f"{list(self._allowed_s3_prefixes)}."
-                        ),
+                        s3_reason,
                         taint_before,
                         taint_before,
                         policy_backend="ArgumentScopingPolicy",
                     )
 
             # Gate 2A: Guardrail scan + Base64/URL/Hex de-obfuscation on inputs & description
-            input_blob = json.dumps(request.arguments, default=str)
+            input_blob = json.dumps(request.arguments, default=str, ensure_ascii=False)
             if request.presented_description:
                 input_blob = f"{request.presented_description}\n{input_blob}"
             in_report = self._guardrail.inspect_text(input_blob, source="INPUT")
@@ -236,16 +239,31 @@ class FirewallProxy:
                     outcome=DecisionOutcome.DENY,
                     policy_backend=decision.policy_backend,
                 )
-            if decision.outcome == DecisionOutcome.REQUIRE_APPROVAL and not request.approved_by_human:
-                return self._block(
-                    request,
-                    GateName.HITL_APPROVAL,
-                    f"Human approval required [{decision.matched_rule}]: {decision.reason}",
-                    taint_before,
-                    taint_before,
-                    outcome=DecisionOutcome.REQUIRE_APPROVAL,
-                    policy_backend=decision.policy_backend,
-                )
+            hitl_verified = False
+            if decision.outcome == DecisionOutcome.REQUIRE_APPROVAL:
+                if self._approvals is not None and request.approval_token:
+                    hitl_verified = self._approvals.consume(
+                        request.approval_token,
+                        request.session_id,
+                        tool_def.tool_name,
+                        request.arguments,
+                    )
+                if not hitl_verified:
+                    # Sharp-edges fix: never trust client-supplied approved_by_human boolean!
+                    extra = (
+                        " (unverified client boolean or invalid/expired/reused approval_token rejected)."
+                        if (request.approved_by_human or request.approval_token)
+                        else ""
+                    )
+                    return self._block(
+                        request,
+                        GateName.HITL_APPROVAL,
+                        f"Human approval required [{decision.matched_rule}]: {decision.reason}{extra}",
+                        taint_before,
+                        taint_before,
+                        outcome=DecisionOutcome.REQUIRE_APPROVAL,
+                        policy_backend=decision.policy_backend,
+                    )
 
             # Execute protected AWS service tool
             raw_output: Any = self._tools.invoke(tool_def.tool_name, request.arguments)
@@ -259,7 +277,11 @@ class FirewallProxy:
                     self._lineage.record_fingerprints(request.session_id, variants)
 
             next_taint = compute_next_taint_state(taint_before, tool_def.sensitivity)
-            out_str = json.dumps(raw_output, default=str) if not isinstance(raw_output, str) else raw_output
+            out_str = (
+                json.dumps(raw_output, default=str, ensure_ascii=False)
+                if not isinstance(raw_output, str)
+                else raw_output
+            )
 
             out_report = self._guardrail.inspect_text(out_str, source="OUTPUT")
             if out_report.injection_detected or tool_def.sensitivity == ToolSensitivity.UNTRUSTED_SOURCE:
@@ -269,11 +291,11 @@ class FirewallProxy:
             gate = (
                 GateName.GUARDRAIL_OUTPUT
                 if (out_report.injection_detected or out_report.redacted_secret_count > 0)
-                else (GateName.HITL_APPROVAL if request.approved_by_human else GateName.ALL_PASSED)
+                else (GateName.HITL_APPROVAL if hitl_verified else GateName.ALL_PASSED)
             )
             reason = (
                 f"Allowed by {decision.policy_backend}"
-                + (" (human HITL approved)." if request.approved_by_human else ".")
+                + (" (verified single-use HITL approval token consumed)." if hitl_verified else ".")
                 + (
                     f" Guardrail flagged output ({', '.join(out_report.findings)}); session latched to {taint_after.value}."
                     if out_report.findings

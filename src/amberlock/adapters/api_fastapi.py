@@ -32,6 +32,7 @@ from amberlock.adapters.store_memory import (
     InMemoryToolRegistry,
 )
 from amberlock.config import load_config
+from amberlock.domain.approvals import HitlApprovalAuthority
 from amberlock.domain.models import AuditRecord, DecisionOutcome, GateName, McpCallRequest, TaintState
 from amberlock.ports.audit_log import AuditLogPort
 from amberlock.ports.registry import ToolRegistryPort
@@ -49,7 +50,8 @@ _LOCAL_REGISTRY = InMemoryToolRegistry()
 _LOCAL_TAINT = InMemorySessionTaintStore()
 _LOCAL_AUDIT = InMemoryAuditLog()
 _LOCAL_LINEAGE = InMemorySecretLineageStore()
-SchemaRegistry(_LOCAL_REGISTRY).seed_defaults_if_empty()
+_APPROVAL_AUTHORITY = HitlApprovalAuthority()
+SchemaRegistry(_LOCAL_REGISTRY, guardrail=LocalGuardrailAdapter()).seed_defaults_if_empty()
 
 
 def _get_registry(mode: str | None = None) -> ToolRegistryPort:
@@ -125,6 +127,7 @@ def _build_runtime(
         policy_engine=policy_engine,
         aws_tools=aws_tools,
         lineage_store=_LOCAL_LINEAGE,
+        approval_authority=_APPROVAL_AUTHORITY,
         enforcement_mode=enf,
         allowed_s3_write_prefixes=cfg.allowed_s3_write_prefixes,
     )
@@ -306,12 +309,34 @@ def export_audit_sarif(
     }
 
 
+class ApprovalIssueRequest(BaseModel):
+    session_id: str
+    tool_name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    ttl_seconds: int = Field(default=300, ge=10, le=3600)
+
+
+@app.post("/approvals/issue")
+def issue_hitl_approval_token(req: ApprovalIssueRequest) -> dict[str, Any]:
+    """Issues a short-lived, single-use, argument-bound HMAC approval token for a human operator."""
+    try:
+        return _APPROVAL_AUTHORITY.issue(
+            session_id=req.session_id,
+            tool_name=req.tool_name,
+            arguments=req.arguments,
+            ttl_seconds=req.ttl_seconds,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 class JsonRpcParams(BaseModel):
     name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     session_id: str
     agent_id: str = "external-mcp-client"
     presented_description: str | None = None
+    approval_token: str | None = None
     approved_by_human: bool = False
 
 
@@ -339,6 +364,7 @@ def mcp_jsonrpc_proxy(req: JsonRpcRequest) -> dict[str, Any]:
             tool_name=req.params.name,
             arguments=req.params.arguments,
             presented_description=req.params.presented_description,
+            approval_token=req.params.approval_token,
             approved_by_human=req.params.approved_by_human,
         )
     except ValueError as exc:

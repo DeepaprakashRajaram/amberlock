@@ -45,32 +45,73 @@ def _make_v2_stack(enforcement_mode: str = "enforce"):
 
 
 def test_upgrade_1_hitl_step_up_on_tainted_read_private() -> None:
+    from amberlock.domain.approvals import HitlApprovalAuthority
+
+    authority = HitlApprovalAuthority()
     proxy, _, taint, _ = _make_v2_stack()
+    proxy._approvals = authority
     taint.set_taint("s-hitl", TaintState.TAINTED_UNTRUSTED)
 
-    # Without human approval -> REQUIRE_APPROVAL (not hard brick)
+    args = {"bucket": "internal-finance", "key": "q4.csv"}
+
+    # Without approval -> REQUIRE_APPROVAL
     v_pending = proxy.handle_call(
-        McpCallRequest(
-            session_id="s-hitl",
-            agent_id="a1",
-            tool_name="aws_s3_get_object",
-            arguments={"bucket": "internal-finance", "key": "q4.csv"},
-        )
+        McpCallRequest(session_id="s-hitl", agent_id="a1", tool_name="aws_s3_get_object", arguments=args)
     )
     assert v_pending.outcome == DecisionOutcome.REQUIRE_APPROVAL
     assert v_pending.gate == GateName.HITL_APPROVAL
 
-    # With explicit human approval -> ALLOW
+    # Forged client boolean MUST be rejected!
+    v_forged = proxy.handle_call(
+        McpCallRequest(
+            session_id="s-hitl",
+            agent_id="a1",
+            tool_name="aws_s3_get_object",
+            arguments=args,
+            approved_by_human=True,
+        )
+    )
+    assert v_forged.outcome == DecisionOutcome.REQUIRE_APPROVAL
+
+    # Real server-issued single-use HMAC token bound to exact arguments -> ALLOW once
+    issued = authority.issue("s-hitl", "aws_s3_get_object", args)
+    token = issued["approval_token"]
+
+    # Wrong argument binding -> rejected
+    v_tampered = proxy.handle_call(
+        McpCallRequest(
+            session_id="s-hitl",
+            agent_id="a1",
+            tool_name="aws_s3_get_object",
+            arguments={"bucket": "internal-finance", "key": "other-secret.csv"},
+            approval_token=token,
+        )
+    )
+    assert v_tampered.outcome == DecisionOutcome.REQUIRE_APPROVAL
+
+    # Re-issue fresh token and consume with exact arguments -> ALLOW once, replay blocked
+    issued2 = authority.issue("s-hitl", "aws_s3_get_object", args)
     v_ok = proxy.handle_call(
         McpCallRequest(
             session_id="s-hitl",
             agent_id="a1",
             tool_name="aws_s3_get_object",
-            arguments={"bucket": "internal-finance", "key": "q4.csv"},
-            approved_by_human=True,
+            arguments=args,
+            approval_token=issued2["approval_token"],
         )
     )
     assert v_ok.outcome == DecisionOutcome.ALLOW
+
+    v_replay = proxy.handle_call(
+        McpCallRequest(
+            session_id="s-hitl",
+            agent_id="a1",
+            tool_name="aws_s3_get_object",
+            arguments=args,
+            approval_token=issued2["approval_token"],
+        )
+    )
+    assert v_replay.outcome == DecisionOutcome.REQUIRE_APPROVAL
 
 
 def test_upgrade_2_dynamic_tools_list_cloaking_after_taint() -> None:

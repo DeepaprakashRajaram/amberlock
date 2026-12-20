@@ -99,6 +99,7 @@ class StdioMcpAdapter:
                     agent_id=self._agent_id,
                     tool_name=tool_name,
                     arguments=arguments,
+                    approval_token=params.get("approval_token"),
                     approved_by_human=bool(params.get("approved_by_human", False)),
                 )
             except ValueError as exc:

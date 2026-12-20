@@ -1,6 +1,6 @@
 # AmberLock — Zero-Trust AWS Firewall Architecture for AI/MCP Agents
 
-> **Date:** 20 December 2026 · **Event:** AWS Winter Hacks (8-Hour Limit) · **Domain Glossary:** [GLOSSARY.md](file:///e:/Projects/AWSHACKS/GLOSSARY.md) · **Research Basis:** [RESEARCH.md](file:///e:/Projects/AWSHACKS/RESEARCH.md)
+> **Date:** 20 December 2026 · **Event:** AWS Winter Hacks (8-Hour Limit) · **Domain Glossary:** [GLOSSARY.md](GLOSSARY.md) · **Research Basis:** [RESEARCH.md](RESEARCH.md)
 
 ---
 

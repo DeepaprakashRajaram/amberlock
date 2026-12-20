@@ -1,16 +1,39 @@
 # AmberLock — Zero-Trust AWS Firewall for AI/MCP Agents
 
+[![AmberLock CI](https://github.com/DeepaprakashRajaram/amberlock/actions/workflows/ci.yml/badge.svg)](https://github.com/DeepaprakashRajaram/amberlock/actions/workflows/ci.yml)
+
 **AmberLock** is a lightweight **local CLI proxy (`stdio`)** paired with a **centralized Web Control Plane** (`Streamable HTTP` + Next.js Red Noir Console) that protects **AWS service MCP tools** (`secretsmanager:GetSecretValue`, `s3:GetObject`, `s3:PutObject`, `iam:CreateAccessKey`) from prompt injection, encoded secret exfiltration, and silent tool rug pulls.
 
 Every tool call passes through **6 fail-closed security gates**:
-1. **Gate 1 — Schema Integrity (`MCP-010`):** Constant-time `hmac.compare_digest` SHA-256 verification against DynamoDB (`AmberLock_Tools`).
-2. **Gate 1B — Argument Scoping:** Restricts `aws_s3_put_object` to allowlisted prefixes in `amberlock.yaml` (`internal-*`, `company-safe-*`).
-3. **Gate 2A — Guardrails + De-Obfuscation (`MCP-001` / `MCP-002`):** **Amazon Bedrock Guardrails (`ApplyGuardrail`)** + Base64/URL/Hex decoding blocks prompt overrides and redacts leaked `AKIA...` keys and PII inline.
-4. **Gate 2B — Secret-Lineage Tracking (*FIDES*-light):** Blocks raw, Base64, Hex, URL, and reversed copies of fetched secrets inside outbound writes — even on `CLEAN` sessions.
-5. **Gate 3 — Monotonic Taint Latch + Cedar Policy:** **Amazon DynamoDB** (`AmberLock_Taint`) latches `TAINTED_UNTRUSTED` atomically; **Amazon Verified Permissions (`Cedar`)** hard-denies `EXFIL_SINK` and `MUTATE_PRIVILEGED` actions.
-6. **Gate 3B — HITL Step-Up & Dynamic `tools/list` Cloaking:** Hides forbidden tools from tainted sessions and returns `REQUIRE_APPROVAL` (`-32004`) on `READ_PRIVATE` instead of bricking developer workflows.
+1. **Gate 1 — Schema Integrity + Day-Zero Defense (`MCP-010`):** Constant-time `hmac.compare_digest` SHA-256 verification on every call (in-memory locally / DynamoDB in `aws` mode) plus invisible-Unicode and Guardrail checks *before* pinning new tools.
+2. **Gate 1B — Argument Scoping:** Enforces S3 bucket naming regex, allowlisted prefixes in `amberlock.yaml` (`internal-*`, `company-safe-*`), and URL-decoded key traversal rejection (`..`, `\`, `\x00`, `\n`).
+3. **Gate 2A — Guardrails + 2-Pass De-Obfuscation (`MCP-001` / `MCP-002`):** NFKC/zero-width normalization (`ensure_ascii=False`), bounded recursive URL → comment → Base64 → Hex decoding, ROT13 check, and inline `AKIA`/`ASIA`/email redaction. Upgrades to **Amazon Bedrock Guardrails (`ApplyGuardrail`)** in `AMBERLOCK_MODE=aws`.
+4. **Gate 2B — Secret-Lineage Tracking (*FIDES*-light):** Blocks raw, Base64, Hex, URL, reversed, and split-half copies of fetched secrets inside outbound `EXFIL_SINK` writes — even on `CLEAN` sessions.
+5. **Gate 3 — Monotonic Taint Latch + Cedar Policy:** Atomic one-way `TAINTED_UNTRUSTED` latch (`threading.Lock` locally / **Amazon DynamoDB** `ConditionExpression` in `aws` mode) + formal **Cedar** policy (**Amazon Verified Permissions** in `aws` mode) denying high-risk tools on tainted sessions.
+6. **Gate 3B — Single-Use HMAC HITL & Dynamic `tools/list` Cloaking:** Rejects untrusted client `approved_by_human` booleans in favor of server-issued, single-use, TTL, argument-bound `approval_token` values (`POST /approvals/issue`), dynamically hides forbidden tools from tainted `stdio` `tools/list`, and returns `REQUIRE_APPROVAL` (`-32004`) on tainted `READ_PRIVATE`.
 
-See [SUBMISSION.md](SUBMISSION.md) (hackathon overview & submission doc), [ARCHITECTURE.md](ARCHITECTURE.md), [COMPETITIVE_TEARDOWN.md](COMPETITIVE_TEARDOWN.md), and [GLOSSARY.md](GLOSSARY.md).
+### Documentation & Evidence
+- **[BENCHMARKS.md](BENCHMARKS.md)** — Replicable evaluation results (`40/40` attacks blocked, `8/8` benign / `0.0%` FPR, `5/5` fail-closed outage, `p50=0.095 ms`) + raw [results/eval_report.json](results/eval_report.json)
+- **[MECHANISM_TEARDOWN.md](MECHANISM_TEARDOWN.md)** — Gate-by-gate competitive teardown of existing tools, bypasses, fixes, and honest AWS proof status
+- **[WRITEUP.md](WRITEUP.md)** — Ready-to-submit hackathon write-up (~500 words)
+- **[DEMO_SCRIPT.md](DEMO_SCRIPT.md)** — <3-minute YouTube demo shotlist & narration
+- **[SUBMISSION.md](SUBMISSION.md)** · **[ARCHITECTURE.md](ARCHITECTURE.md)** · **[COMPETITIVE_TEARDOWN.md](COMPETITIVE_TEARDOWN.md)** · **[GLOSSARY.md](GLOSSARY.md)**
+
+> **Honest AWS Proof Status:** All CI and `BENCHMARKS.md` numbers currently measure the **local deterministic mirror stack** (live AWS credentials are not yet activated on this machine). Run `infra/bootstrap_aws.py` + `scripts/smoke_test_aws.py` with real AWS credentials to generate `results/aws_live_proof.json`.
+
+---
+
+## 1-Command Evaluator Reproduction
+
+```bash
+git clone https://github.com/DeepaprakashRajaram/amberlock.git
+cd amberlock
+python -m venv .venv
+# Windows: .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+# macOS/Linux: .venv/bin/python -m pip install -e ".[dev]"
+python -m pytest -v
+python scripts/run_eval.py
+```
 
 ---
 

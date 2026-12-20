@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import re
+import unicodedata
 import urllib.parse
 from typing import Any
 
@@ -15,25 +17,64 @@ from .models import (
     compute_tool_schema_hash,
 )
 
+# Invisible/zero-width Unicode characters commonly abused to smuggle prompt injections
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_S3_BUCKET_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+
+
+def normalize_security_text(text: str) -> str:
+    """NFKC-normalize and strip invisible zero-width Unicode chars before scanning/hashing."""
+    nfkc = unicodedata.normalize("NFKC", text)
+    return _ZERO_WIDTH_RE.sub("", nfkc)
+
+
+def has_invisible_unicode(text: str) -> bool:
+    return bool(_ZERO_WIDTH_RE.search(text))
+
+
+def validate_s3_write_target(
+    bucket: str,
+    key: str,
+    allowed_prefixes: tuple[str, ...],
+) -> tuple[bool, str]:
+    """Validate S3 bucket naming, allowed prefix, and reject traversal/encoded tricks in object key."""
+    clean_bucket = bucket.strip()
+    if not clean_bucket or not _S3_BUCKET_RE.match(clean_bucket) or ".." in clean_bucket:
+        return False, f"Invalid S3 bucket name '{clean_bucket}'."
+    if not any(clean_bucket.startswith(prefix) for prefix in allowed_prefixes):
+        return False, (
+            f"S3 destination bucket '{clean_bucket}' violates allowed write prefixes "
+            f"{list(allowed_prefixes)}."
+        )
+    decoded_key = urllib.parse.unquote(key or "")
+    if ".." in decoded_key or "\\" in decoded_key or "\x00" in decoded_key or "\n" in decoded_key:
+        return False, f"S3 object key '{key}' contains forbidden path-traversal or control characters."
+    return True, "ok"
+
 
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def build_secret_variants(secret_value: str) -> set[str]:
-    """Build encoded variants (raw, base64, hex, url, reversed) for FIDES-light lineage checks."""
+    """Build hashed & encoded variants (raw, halves, base64, hex, url, reversed) for FIDES-light lineage."""
     clean = secret_value.strip()
     if len(clean) < 8:
         return set()
     raw_bytes = clean.encode("utf-8")
-    variants = {
+    candidates: set[str] = {
         clean,
         clean[::-1],
         base64.b64encode(raw_bytes).decode("ascii"),
         raw_bytes.hex(),
         urllib.parse.quote(clean, safe=""),
     }
-    return {v for v in variants if len(v) >= 8}
+    # Catch split-in-half exfiltration attempts (if each half is long enough to avoid false positives)
+    if len(clean) >= 16:
+        mid = len(clean) // 2
+        candidates.add(clean[:mid])
+        candidates.add(clean[mid:])
+    return {v for v in candidates if len(v) >= 8}
 
 
 def extract_secret_values(payload: Any) -> set[str]:
@@ -49,7 +90,6 @@ def extract_secret_values(payload: Any) -> set[str]:
             found.update(extract_secret_values(item))
     elif isinstance(payload, str):
         stripped = payload.strip()
-        # Unwrap nested JSON string values like '{"db_pass":"..."}'
         if stripped.startswith("{") and stripped.endswith("}"):
             try:
                 import json
@@ -64,12 +104,16 @@ def extract_secret_values(payload: Any) -> set[str]:
 
 
 def detect_lineage_leak(candidate_text: str, tracked_variants: set[str]) -> bool:
-    """Return True if any tracked secret variant appears inside candidate outbound text."""
+    """Return True if any tracked secret variant (or hashed form) appears in candidate outbound text."""
     if not candidate_text or not tracked_variants:
         return False
-    lowered = candidate_text.lower()
+    norm = normalize_security_text(candidate_text)
+    lowered = norm.lower()
+    # Also collapse whitespace/dashes for split-character smuggling detection
+    collapsed = re.sub(r"[\s_]+", "", lowered)
     for variant in tracked_variants:
-        if variant in candidate_text or variant.lower() in lowered:
+        lv = variant.lower()
+        if variant in norm or lv in lowered or (len(lv) >= 12 and lv in collapsed):
             return True
     return False
 

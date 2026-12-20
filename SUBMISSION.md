@@ -25,7 +25,7 @@ AmberLock acts as a **fail-closed Layer-7 security checkpoint** for MCP JSON-RPC
 | **Gate 2A — Guardrails + De-Obfuscator** | **MCP-001 (Tool Poisoning) & MCP-002 (Prompt Injection)** | Scans raw **and** Base64/URL/Hex-decoded inputs and outputs via **Amazon Bedrock Guardrails (`ApplyGuardrail`)** (with a local mirror) and redacts leaked `AKIA...` keys and PII inline before they reach the LLM context. |
 | **Gate 2B — Secret-Lineage Tracking** | **Encoded / Split Data Leaks (*FIDES*-light)** | Tracks raw, Base64, Hex, URL-encoded, and reversed variants of values returned by `aws_secrets_get` and blocks outbound `aws_s3_put_object` payloads carrying them — even to allowlisted buckets on a `CLEAN` session. |
 | **Gate 3 — Taint Latch + Cedar Policy** | **Two-Turn Confused Deputy Attacks** | Once a session reads untrusted external data (`public_ticket_read`), DynamoDB (`AmberLock_Taint`) atomically latches `session_taint` to `TAINTED_UNTRUSTED` (one-way, cannot downgrade). **Amazon Verified Permissions (Cedar)** hard-denies `EXFIL_SINK` and `MUTATE_PRIVILEGED` actions. |
-| **Gate 3B — HITL Step-Up & Tool Cloaking** | **Over-Tainting Lockouts & Prompt Bias** | On tainted sessions, `tools/list` **dynamically hides** forbidden tools (*Airlock* pattern) so a hijacked LLM cannot even see them, while `READ_PRIVATE` returns `REQUIRE_APPROVAL` (`-32004`) for human step-up instead of permanently bricking developer workflows. |
+| **Gate 3B — HITL Step-Up & Tool Cloaking** | **Over-Tainting Lockouts & Prompt Bias** | On tainted sessions, `tools/list` **dynamically hides** forbidden tools (*Airlock* pattern) so a hijacked LLM cannot even see them, while `READ_PRIVATE` returns `REQUIRE_APPROVAL` (`-32004`) requiring a server-issued, single-use, HMAC-SHA256, argument-bound `approval_token` (untrusted client `approved_by_human` booleans are rejected). |
 
 **Fail-Closed Guarantee:** Any unexpected adapter error, malformed request, blank `session_id`, or timeout returns `DENY` (`FAIL_CLOSED_ERROR`) — never silently allowing an unverified AWS call.
 
@@ -109,7 +109,9 @@ amberlock serve --port 8000
 ## 7. Quick Verification & Demo Checklist
 
 - **Instant CLI Demo (6 Attack Scenarios):** `amberlock demo`
-- **Automated Test Suite:** `pytest -v` (22 unit & integration tests covering fail-closed handling, rug-pull HMAC, two-turn taint latch, dynamic `tools/list` cloaking, Base64/URL de-obfuscation, FIDES secret lineage, S3 scoping, audit shadow mode, SARIF export, AgentCore `REQUIRE_APPROVAL`, portable snippets, and `amberlock.yaml` loading).
+- **Automated Test Suite:** `pytest -v` (**25** unit & real-protocol E2E tests covering fail-closed handling, rug-pull HMAC, day-zero poisoned registration, two-turn taint latch, 50-thread concurrency race, dynamic `tools/list` cloaking over real `stdio` subprocess + live Uvicorn HTTP forwarding, 2-pass Base64/URL/Hex/ROT13/zero-width de-obfuscation, FIDES secret lineage, S3 bucket/key-traversal scoping, audit shadow mode, SARIF export, single-use HMAC HITL tokens, AgentCore `REQUIRE_APPROVAL`, portable snippets, and `amberlock.yaml` loading).
+- **Replicable Benchmark Harness:** `python scripts/run_eval.py` → [BENCHMARKS.md](BENCHMARKS.md) & [results/eval_report.json](results/eval_report.json) (**40/40** attack recall, **8/8** benign / **0.0%** FPR, **5/5** outage fail-closed, **p50 = 0.095 ms** local mirror overhead).
+- **Honest AWS Proof Status:** Local CI/benchmark results run against deterministic local mirrors (no AWS credentials active yet on this machine). Run `infra/bootstrap_aws.py` + `scripts/smoke_test_aws.py` with real AWS credentials to generate `results/aws_live_proof.json`.
 - **Web Control Plane:** Next.js 15 production build (`npm run build`) with Red Noir aesthetic, zero console errors, and live split-screen attack proof.
 
 ---

@@ -37,6 +37,9 @@ def handle_agentcore_request(event: dict[str, Any], proxy: FirewallProxy) -> dic
         agent_id=str(agent_id),
         tool_name=str(params.get("name", "")),
         arguments=dict(params.get("arguments") or {}),
+        approval_token=params.get("approval_token")
+        or headers.get("X-AmberLock-Approval-Token")
+        or headers.get("x-amberlock-approval-token"),
         approved_by_human=bool(params.get("approved_by_human", False)),
     )
     verdict = proxy.handle_call(call)

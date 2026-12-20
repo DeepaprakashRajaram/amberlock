@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
+from amberlock.domain.invariants import has_invisible_unicode, normalize_security_text
 from amberlock.domain.models import (
     McpToolDefinition,
     ToolSensitivity,
     compute_tool_schema_hash,
 )
+from amberlock.ports.guardrail import GuardrailPort
 from amberlock.ports.registry import ToolRegistryPort
 
 
@@ -79,8 +81,13 @@ def default_aws_mcp_tools() -> list[McpToolDefinition]:
 class SchemaRegistry:
     """Central registry for approving and listing MCP tool definitions."""
 
-    def __init__(self, registry_port: ToolRegistryPort) -> None:
+    def __init__(
+        self,
+        registry_port: ToolRegistryPort,
+        guardrail: GuardrailPort | None = None,
+    ) -> None:
         self._port = registry_port
+        self._guardrail = guardrail
 
     def seed_defaults_if_empty(self) -> list[McpToolDefinition]:
         existing = self._port.list_all()
@@ -99,11 +106,23 @@ class SchemaRegistry:
         input_schema: dict[str, Any],
         sensitivity: ToolSensitivity,
     ) -> McpToolDefinition:
-        approved_hash = compute_tool_schema_hash(tool_name, description, input_schema)
+        # Day-zero poisoning defense: reject invisible Unicode & injected descriptions BEFORE pinning
+        if has_invisible_unicode(description):
+            raise ValueError(
+                f"Refused to pin tool '{tool_name}': description contains invisible zero-width Unicode."
+            )
+        clean_desc = normalize_security_text(description)
+        if self._guardrail is not None:
+            report = self._guardrail.inspect_text(clean_desc, source="TOOL_REGISTER")
+            if report.injection_detected:
+                raise ValueError(
+                    f"Refused to pin tool '{tool_name}' (day-zero MCP-001 poisoning): {', '.join(report.findings)}"
+                )
+        approved_hash = compute_tool_schema_hash(tool_name, clean_desc, input_schema)
         tool_def = McpToolDefinition(
             tool_name=tool_name,
             aws_action=aws_action,
-            description=description,
+            description=clean_desc,
             input_schema=input_schema,
             sensitivity=sensitivity,
             approved_hash=approved_hash,

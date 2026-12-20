@@ -98,7 +98,8 @@ class McpCallRequest:
     arguments: dict[str, Any]
     presented_description: str | None = None
     presented_schema: dict[str, Any] | None = None
-    approved_by_human: bool = False
+    approval_token: str | None = None
+    approved_by_human: bool = False  # Deprecated untrusted flag; ignored unless backed by approval_token
 
     def __post_init__(self) -> None:
         # Sharp-edges guard: forbid blank IDs that would bypass taint/audit tracking
