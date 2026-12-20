@@ -216,3 +216,43 @@ def test_upgrade_6_s3_bucket_argument_scoping_blocks_external_bucket() -> None:
     )
     assert verdict.outcome == DecisionOutcome.DENY
     assert verdict.gate == GateName.ARGUMENT_POLICY
+
+
+def test_bedrock_guardrail_spend_and_size_guards_fail_closed() -> None:
+    import pytest
+
+    from amberlock.adapters.guardrail_bedrock import BedrockGuardrailAdapter
+
+    adapter = BedrockGuardrailAdapter(
+        guardrail_id="gr-test",
+        guardrail_version="DRAFT",
+        region_name="us-east-1",
+        max_chars=32,
+        max_calls=1,
+    )
+
+    class _FakeBedrockClient:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def apply_guardrail(self, **_kwargs):
+            self.calls += 1
+            return {"action": "NONE", "outputs": [{"text": "ok"}], "assessments": []}
+
+    fake = _FakeBedrockClient()
+    adapter._client = fake
+
+    # Oversized payload rejected BEFORE calling AWS (prevents silent truncation & high bills)
+    with pytest.raises(ValueError, match="AMBERLOCK_MAX_GUARDRAIL_CHARS"):
+        adapter.inspect_text("x" * 33)
+    assert fake.calls == 0
+
+    # First valid call allowed
+    report = adapter.inspect_text("hello world")
+    assert report.injection_detected is False
+    assert fake.calls == 1
+
+    # Second call trips per-process spend circuit breaker
+    with pytest.raises(RuntimeError, match="AMBERLOCK_MAX_AWS_CALLS_PER_PROCESS"):
+        adapter.inspect_text("second call")
+    assert fake.calls == 1

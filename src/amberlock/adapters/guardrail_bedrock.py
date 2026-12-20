@@ -1,6 +1,9 @@
-"""Amazon Bedrock Guardrails (ApplyGuardrail API) adapter."""
+"""Amazon Bedrock Guardrails (ApplyGuardrail API) adapter with hard spend & size guards."""
 
 from __future__ import annotations
+
+import os
+import threading
 
 import boto3
 
@@ -16,20 +19,47 @@ class BedrockGuardrailAdapter(GuardrailPort):
         guardrail_id: str,
         guardrail_version: str = "DRAFT",
         region_name: str = "us-east-1",
+        max_chars: int | None = None,
+        max_calls: int | None = None,
     ) -> None:
         if not guardrail_id.strip():
             raise ValueError("Bedrock guardrail_id cannot be empty in aws mode")
         self._guardrail_id = guardrail_id
         self._guardrail_version = guardrail_version
+        self._max_chars = (
+            max_chars if max_chars is not None else int(os.getenv("AMBERLOCK_MAX_GUARDRAIL_CHARS", "10000"))
+        )
+        self._max_calls = (
+            max_calls
+            if max_calls is not None
+            else int(os.getenv("AMBERLOCK_MAX_AWS_CALLS_PER_PROCESS", "200"))
+        )
+        self._call_count = 0
+        self._lock = threading.Lock()
         self._client = boto3.client("bedrock-runtime", region_name=region_name)
 
     def inspect_text(self, text: str, source: str = "INPUT") -> GuardrailReport:
+        # Fail-closed spend & bypass guard: reject oversized payloads rather than silently truncating
+        if len(text) > self._max_chars:
+            raise ValueError(
+                f"Payload length {len(text)} exceeds AMBERLOCK_MAX_GUARDRAIL_CHARS={self._max_chars} "
+                "(fail-closed wallet-exhaustion & truncation-bypass guard)."
+            )
+        # Hard per-process circuit breaker prevents runaway loops from burning AWS credits
+        with self._lock:
+            if self._call_count >= self._max_calls:
+                raise RuntimeError(
+                    f"Reached AMBERLOCK_MAX_AWS_CALLS_PER_PROCESS={self._max_calls} "
+                    "(fail-closed Bedrock spend circuit breaker)."
+                )
+            self._call_count += 1
+
         api_source = "INPUT" if source.upper() == "INPUT" else "OUTPUT"
         resp = self._client.apply_guardrail(
             guardrailIdentifier=self._guardrail_id,
             guardrailVersion=self._guardrail_version,
             source=api_source,
-            content=[{"text": {"text": text[:20000]}}],
+            content=[{"text": {"text": text}}],
         )
         action = str(resp.get("action", "NONE"))
         injection_detected = action == "GUARDRAIL_INTERVENED"

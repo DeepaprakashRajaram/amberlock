@@ -31,9 +31,18 @@ def ensure_table(ddb, name: str, key_schema: list[dict], attr_defs: list[dict]) 
 
 
 def create_verified_permissions_store(avp) -> str:
+    target_desc = "AmberLock zero-trust Cedar policy store"
+    # Idempotency check: reuse existing store instead of spawning duplicates
+    existing = avp.list_policy_stores(maxResults=50).get("policyStores", [])
+    for ps in existing:
+        if ps.get("description") == target_desc:
+            store_id = ps["policyStoreId"]
+            print(f"[OK] Reusing existing Verified Permissions Policy Store: {store_id}")
+            return store_id
+
     store = avp.create_policy_store(
         validationSettings={"mode": "STRICT"},
-        description="AmberLock zero-trust Cedar policy store",
+        description=target_desc,
     )
     store_id = store["policyStoreId"]
     schema_json = (ROOT / "policies" / "amberlock.cedarschema.json").read_text(encoding="utf-8")
@@ -62,8 +71,17 @@ def create_verified_permissions_store(avp) -> str:
 
 
 def create_bedrock_guardrail(bedrock) -> str:
+    target_name = "AmberLockRuntimeGuardrail"
+    # Idempotency check: reuse existing guardrail instead of creating duplicates
+    existing = bedrock.list_guardrails(maxResults=50).get("guardrails", [])
+    for g in existing:
+        if g.get("name") == target_name:
+            gid = g["id"]
+            print(f"[OK] Reusing existing Bedrock Guardrail: {gid} (version DRAFT)")
+            return gid
+
     resp = bedrock.create_guardrail(
-        name="AmberLockRuntimeGuardrail",
+        name=target_name,
         description="Blocks indirect prompt attacks and redacts AWS credentials/PII on MCP calls",
         contentPolicyConfig={
             "filtersConfig": [
@@ -89,6 +107,49 @@ def create_bedrock_guardrail(bedrock) -> str:
     gid = resp["guardrailId"]
     print(f"[CREATED] Bedrock Guardrail: {gid} (version DRAFT)")
     return gid
+
+
+def ensure_cost_budget(account_id: str, email: str, limit_usd: str = "1.00") -> None:
+    """Create a free-tier AWS Budgets alert (first 2 budgets in AWS are $0)."""
+    budgets = boto3.client("budgets", region_name="us-east-1")
+    budget_name = "AmberLock-Minimal-Spend-Guard"
+    try:
+        budgets.describe_budget(AccountId=account_id, BudgetName=budget_name)
+        print(f"[OK] AWS Budget alert already exists: {budget_name}")
+        return
+    except ClientError:
+        pass
+
+    budgets.create_budget(
+        AccountId=account_id,
+        Budget={
+            "BudgetName": budget_name,
+            "BudgetLimit": {"Amount": limit_usd, "Unit": "USD"},
+            "TimeUnit": "MONTHLY",
+            "BudgetType": "COST",
+        },
+        NotificationsWithSubscribers=[
+            {
+                "Notification": {
+                    "NotificationType": "ACTUAL",
+                    "ComparisonOperator": "GREATER_THAN",
+                    "Threshold": 50.0,
+                    "ThresholdType": "PERCENTAGE",
+                },
+                "Subscribers": [{"SubscriptionType": "EMAIL", "Address": email}],
+            },
+            {
+                "Notification": {
+                    "NotificationType": "ACTUAL",
+                    "ComparisonOperator": "GREATER_THAN",
+                    "Threshold": 90.0,
+                    "ThresholdType": "PERCENTAGE",
+                },
+                "Subscribers": [{"SubscriptionType": "EMAIL", "Address": email}],
+            },
+        ],
+    )
+    print(f"[CREATED] AWS Budget alert '{budget_name}' at ${limit_usd}/month -> {email}")
 
 
 def main() -> None:
@@ -132,10 +193,24 @@ def main() -> None:
     else:
         print(f"[OK] Using existing Bedrock Guardrail: {guardrail_id}")
 
+    budget_email = os.getenv("AMBERLOCK_BUDGET_EMAIL", "").strip()
+    budget_limit = os.getenv("AMBERLOCK_BUDGET_LIMIT_USD", "1.00").strip()
+    if budget_email:
+        try:
+            acct_id = boto3.client("sts", region_name=REGION).get_caller_identity()["Account"]
+            ensure_cost_budget(acct_id, budget_email, budget_limit)
+        except Exception as exc:
+            print(f"[WARN] Could not create AWS Budget alert automatically: {exc}")
+            print("       Set a $1.00 Zero-Spend/Cost Budget manually in the AWS Billing Console.")
+    else:
+        print("[TIP] Set AMBERLOCK_BUDGET_EMAIL in .env to auto-create a free $1.00/mo AWS Budget alert.")
+
     print("\n--- Add these IDs to .env ---")
     print("AMBERLOCK_MODE=aws")
     print(f"AMBERLOCK_AVP_POLICY_STORE_ID={store_id}")
     print(f"AMBERLOCK_GUARDRAIL_ID={guardrail_id}")
+    print("\n--- Clean up afterwards to guarantee $0.00 idle cost ---")
+    print("python infra/teardown_aws.py")
 
 
 if __name__ == "__main__":
