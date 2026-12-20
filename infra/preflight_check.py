@@ -38,10 +38,34 @@ def check_aws() -> None:
 
     try:
         ident = boto3.client("sts", region_name=region).get_caller_identity()
-        print(f"[AWS] Account: {ident['Account']} | ARN: {ident['Arn']}")
+        acct_masked = f"****{ident['Account'][-4:]}"
+        arn = str(ident["Arn"])
+        is_learner_lab = any(k in arn.lower() for k in ("voclabs", "labrole", "assumed-role/lab"))
+        kind = "AWS Academy Learner Lab (temporary session)" if is_learner_lab else "Standard AWS Account"
+        print(f"[AWS] Connected: {kind} | Account: {acct_masked} | Region: {region}")
+        if is_learner_lab and not os.getenv("AWS_SESSION_TOKEN", "").strip():
+            print("[WARN] Learner Lab usually requires AWS_SESSION_TOKEN in .env.")
     except ClientError as exc:
         print(f"[AWS-FAIL] STS check failed: {exc}")
         return
+
+    # $0 read-only capability probe across the 3 services AmberLock uses
+    probes = [
+        ("DynamoDB", lambda: boto3.client("dynamodb", region_name=region).list_tables(Limit=1)),
+        (
+            "Verified Permissions (Cedar)",
+            lambda: boto3.client("verifiedpermissions", region_name=region).list_policy_stores(maxResults=1),
+        ),
+        ("Bedrock Guardrails", lambda: boto3.client("bedrock", region_name=region).list_guardrails(maxResults=1)),
+    ]
+    for label, fn in probes:
+        try:
+            fn()
+            print(f"  [OK]      {label}: accessible")
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "Error")
+            print(f"  [BLOCKED] {label}: {code} (fallback to local adapter)")
+
     print(f"[AWS] Policy Store ID set: {bool(os.getenv('AMBERLOCK_AVP_POLICY_STORE_ID'))}")
     print(f"[AWS] Guardrail ID set: {bool(os.getenv('AMBERLOCK_GUARDRAIL_ID'))}")
 

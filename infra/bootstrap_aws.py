@@ -181,15 +181,23 @@ def main() -> None:
 
     store_id = os.getenv("AMBERLOCK_AVP_POLICY_STORE_ID", "").strip()
     if not store_id:
-        avp = boto3.client("verifiedpermissions", region_name=REGION)
-        store_id = create_verified_permissions_store(avp)
+        try:
+            avp = boto3.client("verifiedpermissions", region_name=REGION)
+            store_id = create_verified_permissions_store(avp)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "Error")
+            print(f"[SKIPPED] Verified Permissions ({code}) — will use local Cedar evaluator.")
     else:
         print(f"[OK] Using existing Verified Permissions Policy Store: {store_id}")
 
     guardrail_id = os.getenv("AMBERLOCK_GUARDRAIL_ID", "").strip()
     if not guardrail_id:
-        bedrock = boto3.client("bedrock", region_name=REGION)
-        guardrail_id = create_bedrock_guardrail(bedrock)
+        try:
+            bedrock = boto3.client("bedrock", region_name=REGION)
+            guardrail_id = create_bedrock_guardrail(bedrock)
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "Error")
+            print(f"[SKIPPED] Bedrock Guardrails ({code}) — will use local Guardrail + de-obfuscator.")
     else:
         print(f"[OK] Using existing Bedrock Guardrail: {guardrail_id}")
 
@@ -201,14 +209,16 @@ def main() -> None:
             ensure_cost_budget(acct_id, budget_email, budget_limit)
         except Exception as exc:
             print(f"[WARN] Could not create AWS Budget alert automatically: {exc}")
-            print("       Set a $1.00 Zero-Spend/Cost Budget manually in the AWS Billing Console.")
+            print("       (AWS Academy Learner Lab has a built-in spend cap.)")
     else:
         print("[TIP] Set AMBERLOCK_BUDGET_EMAIL in .env to auto-create a free $1.00/mo AWS Budget alert.")
 
     print("\n--- Add these IDs to .env ---")
     print("AMBERLOCK_MODE=aws")
-    print(f"AMBERLOCK_AVP_POLICY_STORE_ID={store_id}")
-    print(f"AMBERLOCK_GUARDRAIL_ID={guardrail_id}")
+    if store_id:
+        print(f"AMBERLOCK_AVP_POLICY_STORE_ID={store_id}")
+    if guardrail_id:
+        print(f"AMBERLOCK_GUARDRAIL_ID={guardrail_id}")
     print("\n--- Clean up afterwards to guarantee $0.00 idle cost ---")
     print("python infra/teardown_aws.py")
 
