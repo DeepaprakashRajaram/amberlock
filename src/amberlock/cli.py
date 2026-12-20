@@ -17,18 +17,59 @@ def build_client_snippets(
     repo_url: str | None = None,
     control_plane_url: str | None = None,
 ) -> dict[str, dict[str, str]]:
-    """Generate portable, zero-local-path onboarding snippets backed by GitHub."""
+    """Generate portable, zero-local-path install & onboarding snippets for prominent AI harnesses."""
     cfg = load_config()
     git_url = (repo_url or cfg.repo_url).strip()
     cp_url = (control_plane_url or cfg.control_plane_url or "http://127.0.0.1:8000").strip().rstrip("/")
     uvx_spec = f"git+{git_url}"
+    raw_base = git_url.removesuffix(".git").replace("https://github.com/", "https://raw.githubusercontent.com/")
 
     return {
+        "install_linux_macos": {
+            "label": "Install · Linux / macOS (./install.sh)",
+            "command": f"curl -fsSL {raw_base}/main/install.sh | bash\n# or from a clone: chmod +x install.sh && ./install.sh",
+        },
+        "install_windows": {
+            "label": "Install · Windows PowerShell (install.ps1)",
+            "command": f"irm {raw_base}/main/install.ps1 | iex\n# or from a clone: .\\install.ps1",
+        },
         "claude_code": {
-            "label": "Claude Code (1-Command GitHub Install → Control Plane)",
+            "label": "Claude Code (1-Command Setup)",
             "command": (
                 f"claude mcp add amberlock -- uvx --from {uvx_spec} "
                 f"amberlock stdio --control-plane {cp_url}"
+            ),
+        },
+        "antigravity": {
+            "label": "Google Antigravity (~/.gemini/config/mcp_config.json)",
+            "command": json.dumps(
+                {
+                    "mcpServers": {
+                        "amberlock": {
+                            "command": "uvx",
+                            "args": [
+                                "--from",
+                                uvx_spec,
+                                "amberlock",
+                                "stdio",
+                                "--control-plane",
+                                cp_url,
+                            ],
+                            "env": {"AMBERLOCK_MODE": "local"},
+                        }
+                    }
+                },
+                indent=2,
+            ),
+        },
+        "codex": {
+            "label": "OpenAI Codex CLI (~/.codex/config.toml)",
+            "command": (
+                f"codex mcp add amberlock -- uvx --from {uvx_spec} amberlock stdio --control-plane {cp_url}\n\n"
+                "# Or add to ~/.codex/config.toml:\n"
+                "[mcp_servers.amberlock]\n"
+                'command = "uvx"\n'
+                f'args = ["--from", "{uvx_spec}", "amberlock", "stdio", "--control-plane", "{cp_url}"]'
             ),
         },
         "cursor": {
@@ -60,6 +101,48 @@ def build_client_snippets(
                     "servers": {
                         "amberlock": {
                             "type": "stdio",
+                            "command": "uvx",
+                            "args": [
+                                "--from",
+                                uvx_spec,
+                                "amberlock",
+                                "stdio",
+                                "--control-plane",
+                                cp_url,
+                            ],
+                        }
+                    }
+                },
+                indent=2,
+            ),
+        },
+        "windsurf": {
+            "label": "Windsurf (~/.codeium/windsurf/mcp_config.json)",
+            "command": json.dumps(
+                {
+                    "mcpServers": {
+                        "amberlock": {
+                            "command": "uvx",
+                            "args": [
+                                "--from",
+                                uvx_spec,
+                                "amberlock",
+                                "stdio",
+                                "--control-plane",
+                                cp_url,
+                            ],
+                        }
+                    }
+                },
+                indent=2,
+            ),
+        },
+        "gemini_cli": {
+            "label": "Gemini CLI (~/.gemini/settings.json)",
+            "command": json.dumps(
+                {
+                    "mcpServers": {
+                        "amberlock": {
                             "command": "uvx",
                             "args": [
                                 "--from",
@@ -415,7 +498,20 @@ def main(argv: list[str] | None = None) -> int:
     p_cfg = sub.add_parser("config", help="Print portable copy-paste setup snippets for MCP clients")
     p_cfg.add_argument(
         "--client",
-        choices=["claude_code", "cursor", "vscode", "streamable_http", "wrap_any_mcp", "all"],
+        choices=[
+            "install_linux_macos",
+            "install_windows",
+            "claude_code",
+            "antigravity",
+            "codex",
+            "cursor",
+            "vscode",
+            "windsurf",
+            "gemini_cli",
+            "streamable_http",
+            "wrap_any_mcp",
+            "all",
+        ],
         default="all",
     )
     p_cfg.add_argument("--repo-url", default=None, help="Override GitHub repository URL")

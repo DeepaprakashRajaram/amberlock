@@ -659,27 +659,45 @@ export default function HomePage() {
           )}
 
           {tab === "connect" && (
-            <div className="setup-grid">
-              {Object.entries(snippets).map(([key, info]) => (
-                <div key={key} className="card">
-                  <div className="card-title" style={{ flexWrap: "nowrap" }}>
-                    <span style={{ minWidth: 0 }}>{info.label}</span>
-                    <button
-                      className="btn-outline"
-                      style={{ whiteSpace: "nowrap", flexShrink: 0 }}
-                      onClick={() => {
-                        navigator.clipboard?.writeText(info.command);
-                        setCopiedKey(key);
-                        setTimeout(() => setCopiedKey(null), 1500);
-                      }}
-                    >
-                      {copiedKey === key ? "Copied!" : "Copy"}
-                    </button>
-                  </div>
-                  <pre className="code-box mono">{info.command}</pre>
+            <>
+              <div className="card" style={{ marginBottom: 16 }}>
+                <div className="card-title">
+                  <span>Install AmberLock in 1 Command &amp; Connect Any AI Harness</span>
+                  <span className="pill ok">Linux · macOS · Windows</span>
                 </div>
-              ))}
-            </div>
+                <p style={{ margin: 0, color: "#a1a1aa", fontSize: "0.9rem" }}>
+                  Works with <strong style={{ color: "#fff" }}>Claude Code</strong>,{" "}
+                  <strong style={{ color: "#fff" }}>Google Antigravity</strong>,{" "}
+                  <strong style={{ color: "#fff" }}>OpenAI Codex CLI</strong>,{" "}
+                  <strong style={{ color: "#fff" }}>Cursor</strong>,{" "}
+                  <strong style={{ color: "#fff" }}>VS Code Copilot</strong>,{" "}
+                  <strong style={{ color: "#fff" }}>Windsurf</strong>, and{" "}
+                  <strong style={{ color: "#fff" }}>Gemini CLI</strong> — zero hardcoded paths,
+                  protects both AWS and non-AWS MCP servers.
+                </p>
+              </div>
+              <div className="setup-grid">
+                {Object.entries(snippets).map(([key, info]) => (
+                  <div key={key} className="card">
+                    <div className="card-title" style={{ flexWrap: "nowrap" }}>
+                      <span style={{ minWidth: 0 }}>{info.label}</span>
+                      <button
+                        className="btn-outline"
+                        style={{ whiteSpace: "nowrap", flexShrink: 0 }}
+                        onClick={() => {
+                          navigator.clipboard?.writeText(info.command);
+                          setCopiedKey(key);
+                          setTimeout(() => setCopiedKey(null), 1500);
+                        }}
+                      >
+                        {copiedKey === key ? "Copied!" : "Copy"}
+                      </button>
+                    </div>
+                    <pre className="code-box mono">{info.command}</pre>
+                  </div>
+                ))}
+              </div>
+            </>
           )}
         </section>
 
@@ -763,8 +781,8 @@ export default function HomePage() {
         <footer className="noir-footer">
           <div className="watermark">AMBERLOCK</div>
           <div className="footer-bar">
-            <span>AmberLock · Zero-Trust MCP Firewall for AWS</span>
-            <span>CLI Proxy · Streamable HTTP · AgentCore Interceptor</span>
+            <span>AmberLock · Zero-Trust MCP Firewall (AWS &amp; Non-AWS)</span>
+            <span>install.sh · install.ps1 · Claude Code · Antigravity · Codex · Cursor</span>
           </div>
         </footer>
       </main>

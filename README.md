@@ -23,6 +23,41 @@ Every tool call passes through **6 fail-closed security gates**:
 
 ---
 
+## 1-Command Install (Linux, macOS & Windows)
+
+### Linux / macOS (`./install.sh`)
+```bash
+curl -fsSL https://raw.githubusercontent.com/DeepaprakashRajaram/amberlock/main/install.sh | bash
+# Or from a local clone:
+chmod +x install.sh && ./install.sh
+```
+
+### Windows PowerShell (`install.ps1`)
+```powershell
+irm https://raw.githubusercontent.com/DeepaprakashRajaram/amberlock/main/install.ps1 | iex
+# Or from a local clone:
+.\install.ps1
+```
+
+Both installers prefer `uv tool install` when available, otherwise create an isolated virtualenv inside `~/.amberlock/venv` (never modifying system Python), and run `amberlock doctor` to verify.
+
+### Connect Any Prominent AI Harness
+
+| Harness | Command / Config Path |
+| :--- | :--- |
+| **Claude Code** | `claude mcp add amberlock -- amberlock stdio` |
+| **OpenAI Codex CLI** | `codex mcp add amberlock -- amberlock stdio` (`~/.codex/config.toml`) |
+| **Google Antigravity** | `amberlock config --client antigravity` → `~/.gemini/config/mcp_config.json` |
+| **Cursor** | `amberlock config --client cursor` → `~/.cursor/mcp.json` |
+| **VS Code Copilot** | `amberlock config --client vscode` → `.vscode/mcp.json` |
+| **Windsurf** | `amberlock config --client windsurf` → `~/.codeium/windsurf/mcp_config.json` |
+| **Gemini CLI** | `amberlock config --client gemini_cli` → `~/.gemini/settings.json` |
+| **Wrap ANY MCP Server** | `amberlock wrap -- npx -y @modelcontextprotocol/server-filesystem .` |
+
+Print every snippet at once with `amberlock config --client all`.
+
+---
+
 ## 1-Command Evaluator Reproduction
 
 ```bash

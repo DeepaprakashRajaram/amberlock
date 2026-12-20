@@ -226,5 +226,7 @@ def test_setup_snippets_are_portable_with_no_laptop_paths() -> None:
         assert "E:\\" not in cmd, f"Hardcoded Windows drive found in {key}"
         assert "AWSHACKS" not in cmd, f"Hardcoded folder name found in {key}"
         assert "Lenovo" not in cmd, f"Hardcoded username found in {key}"
-        if key != "streamable_http":
+        if key in {"install_linux_macos", "install_windows"}:
+            assert "https://raw.githubusercontent.com/" in cmd
+        elif key != "streamable_http":
             assert "git+https://github.com/" in cmd
