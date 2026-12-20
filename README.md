@@ -1,8 +1,8 @@
-# AmberLock — Zero-Trust AWS Firewall for AI/MCP Agents
+# AmberLock — Zero-Trust Firewall for AI/MCP Agents
 
 [![AmberLock CI](https://github.com/DeepaprakashRajaram/amberlock/actions/workflows/ci.yml/badge.svg)](https://github.com/DeepaprakashRajaram/amberlock/actions/workflows/ci.yml)
 
-**AmberLock** is a lightweight **local CLI proxy (`stdio`)** paired with a **centralized Web Control Plane** (`Streamable HTTP` + Next.js Red Noir Console) that protects **AWS service MCP tools** (`secretsmanager:GetSecretValue`, `s3:GetObject`, `s3:PutObject`, `iam:CreateAccessKey`) from prompt injection, encoded secret exfiltration, and silent tool rug pulls.
+**AmberLock** is a lightweight **local CLI proxy (`stdio` & generic `wrap`)** paired with a **centralized Web Control Plane** (`Streamable HTTP` + Next.js Red Noir Console) that protects **any MCP server — AWS or non-AWS** (Filesystem, GitHub, Slack, Vault, Postgres, or AWS `secretsmanager`/`s3`/`iam` tools) — from prompt injection, encoded secret exfiltration, and silent tool rug pulls.
 
 Every tool call passes through **6 fail-closed security gates**:
 1. **Gate 1 — Schema Integrity + Day-Zero Defense (`MCP-010`):** Constant-time `hmac.compare_digest` SHA-256 verification on every call (in-memory locally / DynamoDB in `aws` mode) plus invisible-Unicode and Guardrail checks *before* pinning new tools.
@@ -49,7 +49,13 @@ Or locally from this repo:
 .\.venv\Scripts\amberlock.exe demo
 ```
 
-### 2. Attach to Claude Code, Cursor, or VS Code (1 Command — No Hardcoded Paths)
+### 2. Wrap **ANY** Real MCP Server (AWS or Non-AWS — Zero AWS Creds Needed)
+```bash
+uvx --from git+https://github.com/DeepaprakashRajaram/amberlock.git amberlock wrap --control-plane http://127.0.0.1:8000 -- npx -y @modelcontextprotocol/server-filesystem .
+```
+Works with any stdio MCP server (GitHub, Filesystem, Slack, Vault, Postgres, custom Python/Node servers, or AWS MCP servers). AmberLock automatically discovers upstream tools, blocks day-zero poisoned descriptions before pinning, tracks mid-session rug pulls, cloaks high-risk tools after taint, and blocks encoded secret leaks.
+
+### 3. Attach Built-In Demo Mode to Claude Code, Cursor, or VS Code (1 Command — No Hardcoded Paths)
 ```bash
 claude mcp add amberlock -- uvx --from git+https://github.com/DeepaprakashRajaram/amberlock.git amberlock stdio --control-plane http://127.0.0.1:8000
 ```

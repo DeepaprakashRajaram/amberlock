@@ -268,8 +268,12 @@ class FirewallProxy:
             # Execute protected AWS service tool
             raw_output: Any = self._tools.invoke(tool_def.tool_name, request.arguments)
 
-            # Record FIDES-light secret lineage variants when reading from Secrets Manager
-            if self._lineage is not None and tool_def.tool_name == "aws_secrets_get":
+            # Record FIDES-light secret lineage variants when reading from any secret/vault/credential tool
+            _tlow = tool_def.tool_name.lower()
+            if self._lineage is not None and any(
+                kw in _tlow
+                for kw in ("secret", "credential", "vault", "token", "password", "api_key", "apikey", "ssm_get_parameter")
+            ):
                 variants: set[str] = set()
                 for secret_val in extract_secret_values(raw_output):
                     variants.update(build_secret_variants(secret_val))

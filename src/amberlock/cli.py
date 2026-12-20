@@ -79,6 +79,13 @@ def build_client_snippets(
             "label": "Remote Streamable HTTP (Centralized Control Plane)",
             "command": f"claude mcp add --transport http amberlock {cp_url}/mcp",
         },
+        "wrap_any_mcp": {
+            "label": "Wrap ANY Real MCP Server (AWS or Non-AWS)",
+            "command": (
+                f"uvx --from {uvx_spec} amberlock wrap --control-plane {cp_url} "
+                "-- npx -y @modelcontextprotocol/server-filesystem ."
+            ),
+        },
     }
 
 
@@ -95,6 +102,63 @@ def _cmd_stdio(args: argparse.Namespace) -> int:
         registry=SchemaRegistry(rt["registry"]),
         taint_store=rt["taint_store"],
         session_id=args.session_id,
+    )
+    adapter.run_forever()
+    return 0
+
+
+def _cmd_wrap(args: argparse.Namespace) -> int:
+    import uuid
+
+    from amberlock.adapters.audit_forwarder import ForwardingAuditLog
+    from amberlock.adapters.guardrail_local import LocalGuardrailAdapter
+    from amberlock.adapters.policy_cedar_local import LocalCedarPolicyEngine
+    from amberlock.adapters.store_memory import (
+        InMemoryAuditLog,
+        InMemorySecretLineageStore,
+        InMemorySessionTaintStore,
+        InMemoryToolRegistry,
+    )
+    from amberlock.adapters.upstream_stdio_proxy import UpstreamMcpFirewallAdapter, UpstreamStdioClient
+    from amberlock.domain.approvals import HitlApprovalAuthority
+    from amberlock.use_cases.firewall_proxy import FirewallProxy
+
+    upstream_cmd = list(args.upstream_command)
+    if upstream_cmd and upstream_cmd[0] == "--":
+        upstream_cmd = upstream_cmd[1:]
+    if not upstream_cmd:
+        print("Error: provide an upstream MCP server command after `--`.", file=sys.stderr)
+        return 2
+
+    cfg = load_config()
+    cp_url = args.control_plane or os.getenv("AMBERLOCK_CONTROL_PLANE_URL", "") or cfg.control_plane_url
+    enf = (args.enforcement_mode or cfg.enforcement_mode).lower()
+
+    upstream = UpstreamStdioClient(upstream_cmd)
+    reg_store = InMemoryToolRegistry()
+    taint_store = InMemorySessionTaintStore()
+    local_audit = InMemoryAuditLog()
+    audit_log = ForwardingAuditLog(local_audit, control_plane_url=cp_url) if cp_url else local_audit
+    guardrail = LocalGuardrailAdapter()
+    registry = SchemaRegistry(reg_store, guardrail=guardrail)
+    proxy = FirewallProxy(
+        registry=reg_store,
+        taint_store=taint_store,
+        audit_log=audit_log,
+        guardrail=guardrail,
+        policy_engine=LocalCedarPolicyEngine(),
+        aws_tools=upstream,
+        lineage_store=InMemorySecretLineageStore(),
+        approval_authority=HitlApprovalAuthority(),
+        enforcement_mode=enf,
+        allowed_s3_write_prefixes=cfg.allowed_s3_write_prefixes,
+    )
+    adapter = UpstreamMcpFirewallAdapter(
+        upstream=upstream,
+        proxy=proxy,
+        registry=registry,
+        taint_store=taint_store,
+        session_id=args.session_id or f"wrap-{uuid.uuid4().hex[:12]}",
     )
     adapter.run_forever()
     return 0
@@ -157,6 +221,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_stdio.set_defaults(func=_cmd_stdio)
 
+    p_wrap = sub.add_parser(
+        "wrap",
+        help="Wrap ANY real stdio MCP server (AWS or non-AWS) behind AmberLock's 6 gates",
+    )
+    p_wrap.add_argument("--enforcement-mode", choices=["enforce", "audit"], default=None)
+    p_wrap.add_argument("--session-id", default=None)
+    p_wrap.add_argument("--control-plane", default=None)
+    p_wrap.add_argument("upstream_command", nargs=argparse.REMAINDER)
+    p_wrap.set_defaults(func=_cmd_wrap)
+
     p_serve = sub.add_parser("serve", help="Run Streamable HTTP /mcp gateway & Console API")
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
@@ -166,7 +240,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cfg = sub.add_parser("config", help="Print portable copy-paste setup snippets for MCP clients")
     p_cfg.add_argument(
         "--client",
-        choices=["claude_code", "cursor", "vscode", "streamable_http", "all"],
+        choices=["claude_code", "cursor", "vscode", "streamable_http", "wrap_any_mcp", "all"],
         default="all",
     )
     p_cfg.add_argument("--repo-url", default=None, help="Override GitHub repository URL")

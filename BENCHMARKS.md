@@ -1,6 +1,6 @@
 # AmberLock — Replicable Evaluation & Benchmark Results
 
-> **Generated:** 2026-12-20T08:45:57.461329+00:00 · **Commit:** `da35cb8` · **Python:** `3.13.17` · **OS:** `Windows-11-10.0.26300-SP0`  
+> **Generated:** 2026-12-20T15:19:08.999814+00:00 · **Commit:** `7fdfc53` · **Python:** `3.13.17` · **OS:** `Windows-11-10.0.26300-SP0`  
 > **Honest Scope Disclosure:** Results below measure the **local deterministic mirror stack** (same `FirewallProxy`, `SchemaRegistry`, `HitlApprovalAuthority`, and de-obfuscator core). Live AWS proof (**DynamoDB + Amazon Verified Permissions + Amazon Bedrock Guardrails**) is executed separately via `scripts/smoke_test_aws.py` once AWS credentials are provided (`results/aws_live_proof.json`).
 
 ---
@@ -13,7 +13,7 @@
 | **Benign Control Pass Rate** | **8 / 8** | False-Positive Rate (FPR): **0.0%** (includes Web3 hex txHash & SHA-256 hashes!) |
 | **Fail-Closed Outage Rate** | **5 / 5 (100% expected)** | Every simulated dependency crash returns `DENY` (`FAIL_CLOSED_ERROR`) |
 | **Known Limitations Logged** | **1** | Semantic paraphrases without keywords require live Bedrock Guardrails / ML classifier |
-| **Local Proxy Overhead (n=1000)** | **p50 `0.095 ms` · p95 `0.177 ms` · p99 `0.236 ms`** | Mean `0.121 ms` (in-memory local pipeline; live AWS network RTT added separately) |
+| **Local Proxy Overhead (n=1000)** | **p50 `0.087 ms` · p95 `0.105 ms` · p99 `0.161 ms`** | Mean `0.093 ms` (in-memory local pipeline; live AWS network RTT added separately) |
 
 ---
 
