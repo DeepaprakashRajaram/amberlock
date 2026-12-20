@@ -1,0 +1,36 @@
+# AmberLock declarative configuration (edit without touching Python code)
+version: "2"
+default_mode: local # local | aws
+enforcement_mode: enforce # enforce (fail-closed) | audit (shadow dry-run logging)
+
+session:
+  # When true, stdio and Streamable HTTP transports auto-assign a session ID
+  # so Cursor, Claude Code, and VS Code require zero client code changes.
+  auto_session_id: true
+  dynamic_tools_list_cloaking: true
+
+argument_scoping:
+  allowed_s3_write_prefixes:
+    - "internal-"
+    - "company-safe-"
+
+policy:
+  cedar_file: policies/amberlock.cedar
+  fail_closed: true
+
+tools:
+  - name: public_ticket_read
+    aws_action: support:DescribeCases
+    sensitivity: UNTRUSTED_SOURCE
+  - name: aws_s3_get_object
+    aws_action: s3:GetObject
+    sensitivity: READ_PRIVATE
+  - name: aws_secrets_get
+    aws_action: secretsmanager:GetSecretValue
+    sensitivity: EXFIL_SINK
+  - name: aws_s3_put_object
+    aws_action: s3:PutObject
+    sensitivity: EXFIL_SINK
+  - name: aws_iam_create_key
+    aws_action: iam:CreateAccessKey
+    sensitivity: MUTATE_PRIVILEGED

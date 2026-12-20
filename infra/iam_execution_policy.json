@@ -1,0 +1,36 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DynamoDbStateAndAppendOnlyAudit",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:GetItem",
+        "dynamodb:PutItem",
+        "dynamodb:Query",
+        "dynamodb:Scan"
+      ],
+      "Resource": [
+        "arn:aws:dynamodb:us-east-1:*:table/AmberLock_Tools",
+        "arn:aws:dynamodb:us-east-1:*:table/AmberLock_Taint",
+        "arn:aws:dynamodb:us-east-1:*:table/AmberLock_Audit"
+      ]
+    },
+    {
+      "Sid": "VerifiedPermissionsAuthorizeOnly",
+      "Effect": "Allow",
+      "Action": [
+        "verifiedpermissions:IsAuthorized"
+      ],
+      "Resource": "arn:aws:verifiedpermissions:us-east-1:*:policy-store/*"
+    },
+    {
+      "Sid": "BedrockApplyGuardrailOnly",
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:ApplyGuardrail"
+      ],
+      "Resource": "arn:aws:bedrock:us-east-1:*:guardrail/*"
+    }
+  ]
+}

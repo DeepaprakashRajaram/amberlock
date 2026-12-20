@@ -1,0 +1,28 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+dist/
+build/
+
+# Environment & secrets (NEVER commit credentials)
+.env
+.env.local
+.env.*.local
+
+# Node / Next.js
+ui/node_modules/
+ui/.next/
+ui/out/
+ui/.turbo/
+ui/next-env.d.ts
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

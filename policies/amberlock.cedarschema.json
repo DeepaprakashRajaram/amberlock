@@ -1,0 +1,39 @@
+{
+  "AmberLock": {
+    "entityTypes": {
+      "Agent": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "agent_id": { "type": "String", "required": true }
+          }
+        }
+      },
+      "McpTool": {
+        "shape": {
+          "type": "Record",
+          "attributes": {
+            "tool_name": { "type": "String", "required": true },
+            "sensitivity": { "type": "String", "required": true },
+            "schema_verified": { "type": "Boolean", "required": true }
+          }
+        }
+      }
+    },
+    "actions": {
+      "invoke_tool": {
+        "appliesTo": {
+          "principalTypes": ["Agent"],
+          "resourceTypes": ["McpTool"],
+          "context": {
+            "type": "Record",
+            "attributes": {
+              "session_taint": { "type": "String", "required": true },
+              "injection_detected": { "type": "Boolean", "required": true }
+            }
+          }
+        }
+      }
+    }
+  }
+}
