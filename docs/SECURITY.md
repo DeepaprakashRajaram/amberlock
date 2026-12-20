@@ -12,11 +12,11 @@
 | Layer | Current Status | Evidence |
 | :--- | :--- | :--- |
 | Core firewall (`FirewallProxy`), HMAC rug-pull pinning, S3 argument scoping, NFKC + 2-pass de-obfuscator, FIDES-light lineage, single-use HITL HMAC tokens, dynamic `tools/list` cloaking, SARIF export | **Implemented & Verified Locally** | `25/25` pytest tests (including real `stdio` subprocess + live Uvicorn HTTP server + 50-thread race test), `40/40` attack corpus, `8/8` benign (`0.0%` FPR), `5/5` outage fail-closed |
-| Live **Amazon DynamoDB** (`ConditionExpression` atomic taint latch + append-only audit) | **Adapter Ready — Not Yet Run Live** | `src/amberlock/adapters/store_dynamodb.py`, `scripts/smoke_test_aws.py` |
-| Live **Amazon Verified Permissions** (Cedar policy engine) | **Adapter Ready — Not Yet Run Live** | `src/amberlock/adapters/policy_verified_perms.py`, `policies/amberlock.cedar` |
-| Live **Amazon Bedrock Guardrails** (`PROMPT_ATTACK` semantic classifier) | **Adapter Ready — Not Yet Run Live** | `src/amberlock/adapters/guardrail_bedrock.py`, `scripts/smoke_test_aws.py` |
+| Live **Amazon DynamoDB** (`ConditionExpression` atomic taint latch + append-only audit + hash pinning) | **LIVE VERIFIED (`us-east-1`, `****7218`)** | [`results/aws_live_proof.json`](../results/aws_live_proof.json) — 5/5 checks passed (`AmberLock_Tools`, `AmberLock_Taint`, `AmberLock_Audit` `ACTIVE`/`PAY_PER_REQUEST`; downgrade & audit-overwrite blocked via `ConditionalCheckFailedException`) |
+| Live **Amazon Verified Permissions** (Cedar policy engine) | **Blocked by Learner Lab SCP (`AccessDeniedException`)** | Adapter ready in `src/amberlock/adapters/policy_verified_perms.py`; fell back to `LocalCedarPolicyEngine` inside AWS Academy Learner Lab |
+| Live **Amazon Bedrock Guardrails** (`PROMPT_ATTACK` semantic classifier) | **Blocked by Learner Lab SCP (`AccessDeniedException`)** | Adapter ready in `src/amberlock/adapters/guardrail_bedrock.py`; fell back to `LocalGuardrailAdapter` inside AWS Academy Learner Lab |
 
-> **Why no live AWS output yet?** The local workspace has no `.env` or `~/.aws/credentials` configured (AWS student credits have not been redeemed yet). Rather than fabricating live AWS results, `BENCHMARKS.md` explicitly labels all current numbers as `local_deterministic_mirrors`, and `scripts/smoke_test_aws.py` is committed to produce `results/aws_live_proof.json` the moment credentials exist.
+> **Why hybrid live AWS proof?** In AWS Academy Learner Lab (`us-east-1`, account `****7218`), `dynamodb:*` is enabled while `verifiedpermissions:*` and `bedrock:*` are blocked by Lab SCPs (`AccessDeniedException`). Rather than fabricating results, [`results/aws_live_proof.json`](../results/aws_live_proof.json) records real AWS RequestIds and latencies for DynamoDB while explicitly labeling Verified Permissions and Bedrock Guardrails as local fallbacks until run on a standard AWS account.
 
 ---
 

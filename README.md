@@ -153,7 +153,10 @@ Current verified metrics ([`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) · [`result
 - **Local Proxy Overhead (`n=1000`):** `p50=0.102 ms · p95=0.164 ms · p99=0.222 ms`
 
 > [!IMPORTANT]
-> Current CI and benchmark numbers run against **local deterministic mirrors** (no live AWS credentials are configured in CI). To run live against **Amazon DynamoDB**, **Amazon Verified Permissions**, and **Amazon Bedrock Guardrails**, copy `.env.example` to `.env`, set `AMBERLOCK_ADMIN_TOKEN`, run `python infra/bootstrap_aws.py` and `python scripts/smoke_test_aws.py`, then clean up with `python infra/teardown_aws.py`.
+> **Live AWS Proof ([`results/aws_live_proof.json`](results/aws_live_proof.json)):** Tested live against **Amazon DynamoDB** (`us-east-1`, AWS Academy Learner Lab, account `****7218`): `AmberLock_Tools`, `AmberLock_Taint`, and `AmberLock_Audit` (`PAY_PER_REQUEST`, `ACTIVE`) passed **5/5** checks including live `MCP-010` rug-pull blocking, atomic `ConditionExpression` taint-downgrade blocking (`243.83 ms`), and append-only audit-overwrite blocking (`ConditionalCheckFailedException`, `257.54 ms`). **Amazon Verified Permissions** and **Amazon Bedrock Guardrails** returned `AccessDeniedException` under Learner Lab SCPs and transparently fell back to the local Cedar/Guardrail adapters (full AWS mode works on standard AWS accounts).
+
+> [!NOTE]
+> CI and benchmark corpus metrics (`docs/BENCHMARKS.md`) run against local deterministic mirrors so evaluators can reproduce them at \$0 cost without AWS credentials. To provision/test on your own AWS account: copy `.env.example` to `.env`, set `AMBERLOCK_ADMIN_TOKEN`, run `python infra/bootstrap_aws.py` and `python scripts/smoke_test_aws.py`, then clean up with `python infra/teardown_aws.py`.
 
 > [!WARNING]
 > Always set `AMBERLOCK_ADMIN_TOKEN` when running `amberlock serve`. `POST /approvals/issue` fails closed (`503`) if unset and returns `401` on invalid Bearer tokens.
