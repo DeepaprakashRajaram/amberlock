@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "amberlock"
 version = "0.2.0"
-description = "Zero-trust runtime firewall for AI/MCP agents protecting AWS services (Verified Permissions + Bedrock Guardrails + DynamoDB)"
+description = "Zero-trust runtime firewall for any AI/MCP agent server (AWS and non-AWS)"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
