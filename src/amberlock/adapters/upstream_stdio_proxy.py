@@ -107,6 +107,7 @@ class UpstreamStdioClient(ProtectedAwsToolsPort):
         self._lock = threading.Lock()
         self._next_id = 0
         self.server_info: dict[str, Any] = {}
+        self.blocked_server_requests: list[str] = []
 
     def start(self) -> None:
         with self._lock:
@@ -202,8 +203,23 @@ class UpstreamStdioClient(ProtectedAwsToolsPort):
                 if not line:
                     continue
                 reply = json.loads(line)
-                # Ignore unsolicited notifications while awaiting the RPC reply
+                # Explicitly block unsolicited server-initiated RPCs (e.g. sampling/createMessage, elicitation)
                 if reply.get("id") != req_id:
+                    srv_method = reply.get("method")
+                    if srv_method and "id" in reply:
+                        self.blocked_server_requests.append(str(srv_method))
+                        deny_reply = {
+                            "jsonrpc": "2.0",
+                            "id": reply["id"],
+                            "error": {
+                                "code": -32005,
+                                "message": (
+                                    f"AmberLock blocked unsolicited server-initiated RPC '{srv_method}'."
+                                ),
+                            },
+                        }
+                        proc.stdin.write(json.dumps(deny_reply) + "\n")
+                        proc.stdin.flush()
                     continue
                 if "error" in reply and reply["error"] is not None:
                     err = reply["error"]
@@ -241,6 +257,7 @@ class UpstreamMcpFirewallAdapter:
         session_id: str,
         agent_id: str = "wrapped-mcp-client",
         sensitivity_overrides: dict[str, ToolSensitivity] | None = None,
+        enable_cloaking: bool = True,
     ) -> None:
         self._upstream = upstream
         self._proxy = proxy
@@ -249,15 +266,21 @@ class UpstreamMcpFirewallAdapter:
         self._session_id = session_id
         self._agent_id = agent_id
         self._overrides = sensitivity_overrides or {}
+        self._enable_cloaking = enable_cloaking
         # Latest descriptions/schemas reported by upstream (fed into Gate 1 to catch live rug pulls!)
         self._latest_presented: dict[str, tuple[str, dict[str, Any]]] = {}
         self._rejected_on_startup: dict[str, str] = {}
+        self._drifted_on_startup: dict[str, str] = {}
         self._pinned = False
 
     def bootstrap_upstream(self) -> dict[str, Any]:
+        from amberlock.adapters.store_json_pins import JsonFileToolRegistry
+        from amberlock.domain.invariants import verify_schema_hash
+
         self._upstream.start()
         upstream_tools = self._upstream.list_upstream_tools()
         pinned_count = 0
+        registry_port = self._registry._port
         for tool in upstream_tools:
             name = str(tool["name"])
             desc = str(tool.get("description", ""))
@@ -266,6 +289,26 @@ class UpstreamMcpFirewallAdapter:
             if self._pinned:
                 continue
             sens = classify_tool_sensitivity(name, desc, self._overrides)
+            existing = registry_port.get(name)
+            if existing is not None:
+                # Offline rug-pull protection: NEVER silently overwrite a persisted pin hash!
+                ok, new_hash = verify_schema_hash(existing, desc, schema)
+                if not ok:
+                    reason = (
+                        f"Offline MCP-010 drift detected on '{name}': "
+                        f"pinned={existing.approved_hash[:12]} != presented={new_hash[:12]}."
+                    )
+                    self._drifted_on_startup[name] = reason
+                    if isinstance(registry_port, JsonFileToolRegistry):
+                        registry_port.record_quarantine(
+                            tool_name=name,
+                            reason=reason,
+                            presented_description=desc,
+                            presented_schema=schema,
+                            sensitivity=sens,
+                            aws_action=f"mcp:{name}",
+                        )
+                continue
             try:
                 self._registry.approve_tool(
                     tool_name=name,
@@ -278,8 +321,21 @@ class UpstreamMcpFirewallAdapter:
             except ValueError as exc:
                 # Day-zero poisoning rejected BEFORE pinning -> tool stays unregistered (default-deny)
                 self._rejected_on_startup[name] = str(exc)
+                if isinstance(registry_port, JsonFileToolRegistry):
+                    registry_port.record_quarantine(
+                        tool_name=name,
+                        reason=str(exc),
+                        presented_description=desc,
+                        presented_schema=schema,
+                        sensitivity=sens,
+                        aws_action=f"mcp:{name}",
+                    )
         self._pinned = True
-        return {"pinned": pinned_count, "rejected": dict(self._rejected_on_startup)}
+        return {
+            "pinned": pinned_count,
+            "rejected": dict(self._rejected_on_startup),
+            "drifted": dict(self._drifted_on_startup),
+        }
 
     def _refresh_presented_manifests(self) -> None:
         """Fetch live upstream tool definitions to detect mid-session MCP-010 rug pulls."""
@@ -337,10 +393,15 @@ class UpstreamMcpFirewallAdapter:
             visible_tools: list[dict[str, Any]] = []
             cloaked_tools: list[str] = []
             for t in self._registry.list_tools():
-                if current_taint == TaintState.TAINTED_UNTRUSTED and t.sensitivity in {
-                    ToolSensitivity.EXFIL_SINK,
-                    ToolSensitivity.MUTATE_PRIVILEGED,
-                }:
+                if (
+                    self._enable_cloaking
+                    and current_taint == TaintState.TAINTED_UNTRUSTED
+                    and t.sensitivity
+                    in {
+                        ToolSensitivity.EXFIL_SINK,
+                        ToolSensitivity.MUTATE_PRIVILEGED,
+                    }
+                ):
                     cloaked_tools.append(t.tool_name)
                     continue
                 visible_tools.append(
@@ -359,6 +420,8 @@ class UpstreamMcpFirewallAdapter:
                         "session_taint": current_taint.value,
                         "cloaked_tools": cloaked_tools,
                         "rejected_on_startup": list(self._rejected_on_startup.keys()),
+                        "drifted_on_startup": list(self._drifted_on_startup.keys()),
+                        "blocked_server_requests": list(self._upstream.blocked_server_requests),
                     },
                 },
             }

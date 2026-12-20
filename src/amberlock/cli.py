@@ -102,8 +102,11 @@ def _cmd_stdio(args: argparse.Namespace) -> int:
         registry=SchemaRegistry(rt["registry"]),
         taint_store=rt["taint_store"],
         session_id=args.session_id,
+        enable_cloaking=cfg.dynamic_tools_list_cloaking,
     )
     adapter.run_forever()
+    if hasattr(rt["audit_log"], "flush"):
+        rt["audit_log"].flush()
     return 0
 
 
@@ -113,14 +116,15 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
     from amberlock.adapters.audit_forwarder import ForwardingAuditLog
     from amberlock.adapters.guardrail_local import LocalGuardrailAdapter
     from amberlock.adapters.policy_cedar_local import LocalCedarPolicyEngine
+    from amberlock.adapters.store_json_pins import JsonFileToolRegistry
     from amberlock.adapters.store_memory import (
         InMemoryAuditLog,
         InMemorySecretLineageStore,
         InMemorySessionTaintStore,
-        InMemoryToolRegistry,
     )
     from amberlock.adapters.upstream_stdio_proxy import UpstreamMcpFirewallAdapter, UpstreamStdioClient
     from amberlock.domain.approvals import HitlApprovalAuthority
+    from amberlock.domain.models import ToolSensitivity
     from amberlock.use_cases.firewall_proxy import FirewallProxy
 
     upstream_cmd = list(args.upstream_command)
@@ -131,14 +135,30 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
         return 2
 
     cfg = load_config()
-    cp_url = args.control_plane or os.getenv("AMBERLOCK_CONTROL_PLANE_URL", "") or cfg.control_plane_url
+    cp_url = args.control_plane if args.control_plane is not None else (os.getenv("AMBERLOCK_CONTROL_PLANE_URL", "") or cfg.control_plane_url)
     enf = (args.enforcement_mode or cfg.enforcement_mode).lower()
+    pin_path = args.pin_store or cfg.pin_store_path or None
+
+    overrides: dict[str, ToolSensitivity] = {}
+    for name, sens_name in cfg.tool_sensitivity_overrides.items():
+        try:
+            overrides[name] = ToolSensitivity(sens_name)
+        except ValueError:
+            continue
 
     upstream = UpstreamStdioClient(upstream_cmd)
-    reg_store = InMemoryToolRegistry()
+    reg_store = JsonFileToolRegistry(pin_path)
     taint_store = InMemorySessionTaintStore()
     local_audit = InMemoryAuditLog()
-    audit_log = ForwardingAuditLog(local_audit, control_plane_url=cp_url) if cp_url else local_audit
+    audit_log = (
+        ForwardingAuditLog(
+            local_audit,
+            control_plane_url=cp_url,
+            bearer_token=cfg.admin_token or None,
+        )
+        if cp_url
+        else local_audit
+    )
     guardrail = LocalGuardrailAdapter()
     registry = SchemaRegistry(reg_store, guardrail=guardrail)
     proxy = FirewallProxy(
@@ -152,6 +172,9 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
         approval_authority=HitlApprovalAuthority(),
         enforcement_mode=enf,
         allowed_s3_write_prefixes=cfg.allowed_s3_write_prefixes,
+        workspace_root=args.workspace_root or cfg.workspace_root,
+        blocked_path_patterns=cfg.blocked_path_patterns,
+        max_output_chars=cfg.max_tool_output_chars,
     )
     adapter = UpstreamMcpFirewallAdapter(
         upstream=upstream,
@@ -159,8 +182,55 @@ def _cmd_wrap(args: argparse.Namespace) -> int:
         registry=registry,
         taint_store=taint_store,
         session_id=args.session_id or f"wrap-{uuid.uuid4().hex[:12]}",
+        sensitivity_overrides=overrides,
+        enable_cloaking=cfg.dynamic_tools_list_cloaking,
     )
     adapter.run_forever()
+    if hasattr(audit_log, "flush"):
+        audit_log.flush()
+    return 0
+
+
+def _cmd_quarantine(args: argparse.Namespace) -> int:
+    from amberlock.adapters.store_json_pins import JsonFileToolRegistry
+
+    cfg = load_config()
+    store = JsonFileToolRegistry(args.pin_store or cfg.pin_store_path or None)
+    items = store.list_quarantine()
+    if not items:
+        print(f"[OK] No quarantined tools in {store.path}")
+        return 0
+    print(f"Quarantined tools ({len(items)}) in {store.path}:")
+    for name, info in sorted(items.items()):
+        print(f"  - {name} [{info.get('sensitivity')}]: {info.get('reason')}")
+    return 0
+
+
+def _cmd_approve(args: argparse.Namespace) -> int:
+    from amberlock.adapters.guardrail_local import LocalGuardrailAdapter
+    from amberlock.adapters.store_json_pins import JsonFileToolRegistry
+    from amberlock.domain.models import ToolSensitivity
+
+    cfg = load_config()
+    store = JsonFileToolRegistry(args.pin_store or cfg.pin_store_path or None)
+    entry = store.pop_quarantine(args.tool_name)
+    if entry is None:
+        print(f"[ERROR] Tool '{args.tool_name}' is not in quarantine ({store.path}).", file=sys.stderr)
+        return 1
+    guardrail = None if args.force else LocalGuardrailAdapter()
+    registry = SchemaRegistry(store, guardrail=guardrail)
+    try:
+        pinned = registry.approve_tool(
+            tool_name=entry["tool_name"],
+            aws_action=entry.get("aws_action", f"mcp:{entry['tool_name']}"),
+            description=entry.get("description", ""),
+            input_schema=dict(entry.get("input_schema") or {}),
+            sensitivity=ToolSensitivity(entry.get("sensitivity", "READ_PRIVATE")),
+        )
+    except ValueError as exc:
+        print(f"[BLOCKED] Refused to approve '{args.tool_name}': {exc}", file=sys.stderr)
+        return 1
+    print(f"[APPROVED] Pinned '{pinned.tool_name}' hash={pinned.approved_hash[:12]} in {store.path}")
     return 0
 
 
@@ -228,8 +298,20 @@ def main(argv: list[str] | None = None) -> int:
     p_wrap.add_argument("--enforcement-mode", choices=["enforce", "audit"], default=None)
     p_wrap.add_argument("--session-id", default=None)
     p_wrap.add_argument("--control-plane", default=None)
+    p_wrap.add_argument("--pin-store", default=None, help="Path to persistent SHA-256 pin store JSON")
+    p_wrap.add_argument("--workspace-root", default=None, help="Restrict file/path arguments to this root")
     p_wrap.add_argument("upstream_command", nargs=argparse.REMAINDER)
     p_wrap.set_defaults(func=_cmd_wrap)
+
+    p_quar = sub.add_parser("quarantine", help="List quarantined or offline-drifted MCP tools")
+    p_quar.add_argument("--pin-store", default=None)
+    p_quar.set_defaults(func=_cmd_quarantine)
+
+    p_appr = sub.add_parser("approve", help="Approve a quarantined MCP tool after operator review")
+    p_appr.add_argument("tool_name")
+    p_appr.add_argument("--pin-store", default=None)
+    p_appr.add_argument("--force", action="store_true", help="Bypass Guardrail check (not recommended)")
+    p_appr.set_defaults(func=_cmd_approve)
 
     p_serve = sub.add_parser("serve", help="Run Streamable HTTP /mcp gateway & Console API")
     p_serve.add_argument("--host", default="127.0.0.1")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 import uuid
 from dataclasses import asdict
@@ -114,7 +115,11 @@ def _build_runtime(
         policy_engine = LocalCedarPolicyEngine()
 
     effective_audit: AuditLogPort = (
-        ForwardingAuditLog(audit_log, control_plane_url=control_plane_url)
+        ForwardingAuditLog(
+            audit_log,
+            control_plane_url=control_plane_url,
+            bearer_token=cfg.admin_token or None,
+        )
         if control_plane_url
         else audit_log
     )
@@ -130,6 +135,9 @@ def _build_runtime(
         approval_authority=_APPROVAL_AUTHORITY,
         enforcement_mode=enf,
         allowed_s3_write_prefixes=cfg.allowed_s3_write_prefixes,
+        workspace_root=cfg.workspace_root,
+        blocked_path_patterns=cfg.blocked_path_patterns,
+        max_output_chars=cfg.max_tool_output_chars,
     )
     simulator = AttackSimulator(proxy, MockAwsToolsAdapter(), runtime_mode=mode)
     return {
@@ -234,9 +242,31 @@ class AuditIngestRequest(BaseModel):
     timestamp_utc: str
 
 
+def _verify_bearer(authorization: str | None, *, required_even_if_unset: bool) -> None:
+    """Constant-time Bearer token check for privileged Control Plane endpoints."""
+    expected = load_config().admin_token
+    if not expected:
+        if required_even_if_unset:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "AMBERLOCK_ADMIN_TOKEN is not configured; refusing unauthenticated access "
+                    "to privileged approval endpoint (fail-closed)."
+                ),
+            )
+        return
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token or not hmac.compare_digest(token.strip(), expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing Bearer token.")
+
+
 @app.post("/audit/ingest")
-def ingest_cli_audit(req: AuditIngestRequest) -> dict[str, str]:
-    """Ingests live decision telemetry shipped by local `amberlock stdio` CLI wrappers."""
+def ingest_cli_audit(
+    req: AuditIngestRequest,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> dict[str, str]:
+    """Ingests live decision telemetry shipped by local `amberlock stdio`/`wrap` CLI proxies."""
+    _verify_bearer(authorization, required_even_if_unset=False)
     try:
         record = AuditRecord(
             session_id=req.session_id,
@@ -317,8 +347,12 @@ class ApprovalIssueRequest(BaseModel):
 
 
 @app.post("/approvals/issue")
-def issue_hitl_approval_token(req: ApprovalIssueRequest) -> dict[str, Any]:
-    """Issues a short-lived, single-use, argument-bound HMAC approval token for a human operator."""
+def issue_hitl_approval_token(
+    req: ApprovalIssueRequest,
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> dict[str, Any]:
+    """Issues a short-lived, single-use, argument-bound HMAC approval token (Bearer auth required)."""
+    _verify_bearer(authorization, required_even_if_unset=True)
     try:
         return _APPROVAL_AUTHORITY.issue(
             session_id=req.session_id,
@@ -404,6 +438,7 @@ def mcp_streamable_http(
         taint_store=rt["taint_store"],
         session_id=session_id,
         agent_id="streamable-http-client",
+        enable_cloaking=load_config().dynamic_tools_list_cloaking,
     )
     reply = adapter.handle_message(payload)
     if reply is None:

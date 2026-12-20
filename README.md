@@ -51,9 +51,12 @@ Or locally from this repo:
 
 ### 2. Wrap **ANY** Real MCP Server (AWS or Non-AWS — Zero AWS Creds Needed)
 ```bash
-uvx --from git+https://github.com/DeepaprakashRajaram/amberlock.git amberlock wrap --control-plane http://127.0.0.1:8000 -- npx -y @modelcontextprotocol/server-filesystem .
+uvx --from git+https://github.com/DeepaprakashRajaram/amberlock.git amberlock wrap --control-plane http://127.0.0.1:8000 --workspace-root . -- npx -y @modelcontextprotocol/server-filesystem .
 ```
-Works with any stdio MCP server (GitHub, Filesystem, Slack, Vault, Postgres, custom Python/Node servers, or AWS MCP servers). AmberLock automatically discovers upstream tools, blocks day-zero poisoned descriptions before pinning, tracks mid-session rug pulls, cloaks high-risk tools after taint, and blocks encoded secret leaks.
+Works with any stdio MCP server (GitHub, Filesystem, Slack, Vault, Postgres, custom Python/Node servers, or AWS MCP servers). AmberLock automatically:
+- Discovers tools, refuses day-zero poisoned descriptions before pinning, and persists SHA-256 hashes in `~/.amberlock/pins.json` (offline drift gets **quarantined** until you review it with `amberlock quarantine` / `amberlock approve <tool>`).
+- Blocks path traversal (`..`, `~/.ssh`, `.env`, escaping `--workspace-root`), SSRF metadata URLs (`169.254.169.254`), unsolicited server-initiated RPCs (`sampling/createMessage` → `-32005`), and oversized outputs (`max_tool_output_chars`).
+- Forwards audit events **off-thread** so an unreachable Control Plane never stalls tool calls; protects `POST /approvals/issue` (always fail-closed) and `POST /audit/ingest` with `AMBERLOCK_ADMIN_TOKEN` Bearer auth.
 
 ### 3. Attach Built-In Demo Mode to Claude Code, Cursor, or VS Code (1 Command — No Hardcoded Paths)
 ```bash

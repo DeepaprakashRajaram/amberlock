@@ -2,6 +2,7 @@
 version: "2"
 default_mode: local # local | aws
 enforcement_mode: enforce # enforce (fail-closed) | audit (shadow dry-run logging)
+max_tool_output_chars: 16000
 
 session:
   # When true, stdio and Streamable HTTP transports auto-assign a session ID
@@ -13,6 +14,16 @@ argument_scoping:
   allowed_s3_write_prefixes:
     - "internal-"
     - "company-safe-"
+  workspace_root: ""
+  blocked_path_patterns:
+    - ".ssh/"
+    - "id_rsa"
+    - "id_ed25519"
+    - ".aws/credentials"
+    - ".env"
+    - "/etc/passwd"
+    - "/etc/shadow"
+    - "windows/system32/config"
 
 policy:
   cedar_file: policies/amberlock.cedar

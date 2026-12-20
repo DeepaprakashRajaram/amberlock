@@ -130,6 +130,8 @@ def test_amberlock_wrap_protects_arbitrary_non_aws_mcp_server(tmp_path: Path) ->
             "wrap-e2e-non-aws",
             "--control-plane",
             "",
+            "--pin-store",
+            str(tmp_path / "pins.json"),
             "--",
             sys.executable,
             str(server_script),

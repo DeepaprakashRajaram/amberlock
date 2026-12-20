@@ -52,6 +52,105 @@ def validate_s3_write_target(
     return True, "ok"
 
 
+_PATH_KEY_HINTS = ("path", "file", "filepath", "filename", "dir", "directory", "folder")
+_URL_KEY_HINTS = ("url", "uri", "endpoint", "webhook", "target", "href")
+_BLOCKED_SSRF_HOSTS = frozenset(
+    {
+        "169.254.169.254",
+        "169.254.170.2",
+        "fd00:ec2::254",
+        "metadata.google.internal",
+        "metadata.goog",
+        "100.100.100.200",
+    }
+)
+_DEFAULT_SENSITIVE_PATHS = (
+    ".ssh/",
+    "id_rsa",
+    "id_ed25519",
+    ".aws/credentials",
+    ".env",
+    "/etc/passwd",
+    "/etc/shadow",
+    "windows/system32/config",
+)
+
+
+def _check_single_path(raw: str, workspace_root: str, blocked_patterns: tuple[str, ...]) -> tuple[bool, str]:
+    import os
+    from pathlib import Path
+
+    val = urllib.parse.unquote(raw)
+    if val.lower().startswith("file://"):
+        val = val[7:]
+    if "\x00" in val or "\n" in val or "\r" in val:
+        return False, f"Path argument '{raw}' contains forbidden control/null characters."
+    norm = val.replace("\\", "/")
+    parts = [p for p in norm.split("/") if p]
+    if ".." in parts:
+        return False, f"Path argument '{raw}' contains forbidden directory traversal ('..')."
+    low = norm.lower()
+    for pat in blocked_patterns:
+        pl = pat.lower()
+        # Match ".env" only as a path component / suffix (avoid blocking "environment.md")
+        if pl == ".env":
+            if low == ".env" or low.endswith("/.env") or "/.env." in low or low.startswith(".env."):
+                return False, f"Path argument '{raw}' targets sensitive file pattern '{pat}'."
+        elif pl in low:
+            return False, f"Path argument '{raw}' targets sensitive file pattern '{pat}'."
+    if workspace_root:
+        root = Path(os.path.realpath(workspace_root))
+        candidate_path = Path(val)
+        resolved = Path(os.path.realpath(candidate_path if candidate_path.is_absolute() else (root / candidate_path)))
+        try:
+            resolved.relative_to(root)
+        except ValueError:
+            return False, f"Path argument '{raw}' escapes configured workspace_root '{root}'."
+    return True, "ok"
+
+
+def _check_single_url(raw: str) -> tuple[bool, str]:
+    parsed = urllib.parse.urlparse(raw.strip())
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"}:
+        if scheme in {"file", "gopher", "dict", "ftp", "ldap"}:
+            return False, f"URL argument '{raw}' uses forbidden scheme '{scheme}://'."
+        return True, "ok"
+    if parsed.username or parsed.password:
+        return False, f"URL argument '{raw}' contains embedded credentials."
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host in _BLOCKED_SSRF_HOSTS:
+        return False, f"URL argument '{raw}' targets blocked cloud metadata/SSRF host '{host}'."
+    return True, "ok"
+
+
+def validate_path_and_url_args(
+    arguments: dict[str, Any],
+    workspace_root: str = "",
+    blocked_patterns: tuple[str, ...] = _DEFAULT_SENSITIVE_PATHS,
+) -> tuple[bool, str]:
+    """Generic Gate 1B scoping for non-AWS MCP tools: blocks path traversal, sensitive files & SSRF."""
+    for key, value in arguments.items():
+        if not isinstance(value, str) or not value.strip():
+            continue
+        klow = key.lower()
+        vstrip = value.strip()
+        if any(h in klow for h in _URL_KEY_HINTS) and "://" in vstrip:
+            if vstrip.lower().startswith("file://"):
+                ok, reason = _check_single_path(vstrip, workspace_root, blocked_patterns)
+                if not ok:
+                    return False, reason
+            else:
+                ok, reason = _check_single_url(vstrip)
+                if not ok:
+                    return False, reason
+        elif any(h in klow for h in _PATH_KEY_HINTS):
+            ok, reason = _check_single_path(vstrip, workspace_root, blocked_patterns)
+            if not ok:
+                return False, reason
+    return True, "ok"
+
+
 def _sha256(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 

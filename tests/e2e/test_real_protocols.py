@@ -107,9 +107,14 @@ def test_real_stdio_subprocess_cloaking_and_live_http_forwarding() -> None:
         )
         assert t2["error"]["code"] == -32003
 
-        # Confirm real HTTP Control Plane ingested BOTH events from the subprocess
-        audit = httpx.get(f"{cp_url}/audit?limit=100", timeout=2.0).json()
-        session_events = [a for a in audit if a["session_id"] == session_id]
+        # Confirm real HTTP Control Plane ingested BOTH async-forwarded events from the subprocess
+        session_events = []
+        for _ in range(40):
+            audit = httpx.get(f"{cp_url}/audit?limit=100", timeout=2.0).json()
+            session_events = [a for a in audit if a["session_id"] == session_id]
+            if len(session_events) == 2:
+                break
+            time.sleep(0.05)
         assert len(session_events) == 2
         assert any(a["outcome"] == "DENY" for a in session_events)
 

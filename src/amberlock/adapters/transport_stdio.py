@@ -28,12 +28,14 @@ class StdioMcpAdapter:
         taint_store: SessionTaintPort | None = None,
         session_id: str | None = None,
         agent_id: str = "stdio-mcp-client",
+        enable_cloaking: bool = True,
     ) -> None:
         self._proxy = proxy
         self._registry = registry
         self._taint_store = taint_store
         self._session_id = session_id or f"stdio-{uuid.uuid4().hex[:12]}"
         self._agent_id = agent_id
+        self._enable_cloaking = enable_cloaking
 
     def handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
         msg_id = message.get("id")
@@ -64,11 +66,16 @@ class StdioMcpAdapter:
             cloaked_tools: list[str] = []
 
             for t in self._registry.list_tools():
-                # Airlock-style dynamic tools/list cloaking on TAINTED_UNTRUSTED sessions
-                if current_taint == TaintState.TAINTED_UNTRUSTED and t.sensitivity in {
-                    ToolSensitivity.EXFIL_SINK,
-                    ToolSensitivity.MUTATE_PRIVILEGED,
-                }:
+                # Airlock-style dynamic tools/list cloaking on TAINTED_UNTRUSTED sessions (config-driven)
+                if (
+                    self._enable_cloaking
+                    and current_taint == TaintState.TAINTED_UNTRUSTED
+                    and t.sensitivity
+                    in {
+                        ToolSensitivity.EXFIL_SINK,
+                        ToolSensitivity.MUTATE_PRIVILEGED,
+                    }
+                ):
                     cloaked_tools.append(t.tool_name)
                     continue
                 visible_tools.append(

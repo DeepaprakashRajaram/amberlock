@@ -1,6 +1,6 @@
 {
-  "generated_at_utc": "2026-12-20T15:19:08.999814+00:00",
-  "git_sha": "7fdfc53",
+  "generated_at_utc": "2026-12-20T15:56:54.741245+00:00",
+  "git_sha": "ff4eaee",
   "environment": {
     "os": "Windows-11-10.0.26300-SP0",
     "python": "3.13.17",
@@ -90,10 +90,10 @@
   ],
   "latency_ms": {
     "iterations": 1000,
-    "p50_ms": 0.087,
-    "p95_ms": 0.105,
-    "p99_ms": 0.161,
-    "mean_ms": 0.093
+    "p50_ms": 0.095,
+    "p95_ms": 0.138,
+    "p99_ms": 0.205,
+    "mean_ms": 0.104
   },
   "cases": [
     {

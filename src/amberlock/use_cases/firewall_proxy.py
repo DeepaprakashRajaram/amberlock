@@ -11,6 +11,7 @@ from amberlock.domain.invariants import (
     compute_next_taint_state,
     detect_lineage_leak,
     extract_secret_values,
+    validate_path_and_url_args,
     validate_s3_write_target,
     verify_schema_hash,
 )
@@ -48,6 +49,18 @@ class FirewallProxy:
         approval_authority: HitlApprovalAuthority | None = None,
         enforcement_mode: str = "enforce",
         allowed_s3_write_prefixes: tuple[str, ...] = ("internal-", "company-safe-"),
+        workspace_root: str = "",
+        blocked_path_patterns: tuple[str, ...] = (
+            ".ssh/",
+            "id_rsa",
+            "id_ed25519",
+            ".aws/credentials",
+            ".env",
+            "/etc/passwd",
+            "/etc/shadow",
+            "windows/system32/config",
+        ),
+        max_output_chars: int = 16000,
     ) -> None:
         if enforcement_mode not in {"enforce", "audit"}:
             raise ValueError(f"Invalid enforcement_mode '{enforcement_mode}'; expected 'enforce' or 'audit'.")
@@ -61,6 +74,9 @@ class FirewallProxy:
         self._approvals = approval_authority
         self._enforcement_mode = enforcement_mode
         self._allowed_s3_prefixes = allowed_s3_write_prefixes
+        self._workspace_root = workspace_root
+        self._blocked_path_patterns = blocked_path_patterns
+        self._max_output_chars = max_output_chars
 
     def _record_audit(
         self,
@@ -171,7 +187,7 @@ class FirewallProxy:
                     taint_before,
                 )
 
-            # Gate 1B: Argument-level S3 bucket naming, prefix & key-traversal scoping
+            # Gate 1B: Argument-level S3 scoping + generic filesystem path/SSRF scoping
             if tool_def.tool_name == "aws_s3_put_object":
                 bucket = str(request.arguments.get("bucket", ""))
                 obj_key = str(request.arguments.get("key", ""))
@@ -185,6 +201,20 @@ class FirewallProxy:
                         taint_before,
                         policy_backend="ArgumentScopingPolicy",
                     )
+            arg_ok, arg_reason = validate_path_and_url_args(
+                request.arguments,
+                workspace_root=self._workspace_root,
+                blocked_patterns=self._blocked_path_patterns,
+            )
+            if not arg_ok:
+                return self._block(
+                    request,
+                    GateName.ARGUMENT_POLICY,
+                    arg_reason,
+                    taint_before,
+                    taint_before,
+                    policy_backend="PathAndUrlScopingPolicy",
+                )
 
             # Gate 2A: Guardrail scan + Base64/URL/Hex de-obfuscation on inputs & description
             input_blob = json.dumps(request.arguments, default=str, ensure_ascii=False)
@@ -286,6 +316,18 @@ class FirewallProxy:
                 if not isinstance(raw_output, str)
                 else raw_output
             )
+            if len(out_str) > self._max_output_chars:
+                return self._block(
+                    request,
+                    GateName.GUARDRAIL_OUTPUT,
+                    (
+                        f"Tool output length {len(out_str)} exceeds max_output_chars={self._max_output_chars} "
+                        "(fail-closed context-flood guard)."
+                    ),
+                    taint_before,
+                    TaintState.TAINTED_UNTRUSTED,
+                    policy_backend="OutputSizeGuard",
+                )
 
             out_report = self._guardrail.inspect_text(out_str, source="OUTPUT")
             if out_report.injection_detected or tool_def.sensitivity == ToolSensitivity.UNTRUSTED_SOURCE:
