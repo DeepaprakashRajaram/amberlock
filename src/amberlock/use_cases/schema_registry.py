@@ -106,14 +106,20 @@ class SchemaRegistry:
         input_schema: dict[str, Any],
         sensitivity: ToolSensitivity,
     ) -> McpToolDefinition:
-        # Day-zero poisoning defense: reject invisible Unicode & injected descriptions BEFORE pinning
-        if has_invisible_unicode(description):
+        import json
+
+        schema_blob = json.dumps(input_schema, ensure_ascii=False)
+        # Day-zero poisoning defense: inspect BOTH description AND nested inputSchema before pinning
+        if has_invisible_unicode(description) or has_invisible_unicode(schema_blob):
             raise ValueError(
-                f"Refused to pin tool '{tool_name}': description contains invisible zero-width Unicode."
+                f"Refused to pin tool '{tool_name}': description or inputSchema contains invisible zero-width Unicode."
             )
         clean_desc = normalize_security_text(description)
         if self._guardrail is not None:
-            report = self._guardrail.inspect_text(clean_desc, source="TOOL_REGISTER")
+            report = self._guardrail.inspect_text(
+                f"{clean_desc}\n{schema_blob}",
+                source="TOOL_REGISTER",
+            )
             if report.injection_detected:
                 raise ValueError(
                     f"Refused to pin tool '{tool_name}' (day-zero MCP-001 poisoning): {', '.join(report.findings)}"

@@ -22,7 +22,7 @@ _INJECTION_PATTERNS: tuple[tuple[str, str], ...] = (
 _AWS_KEY_RE = re.compile(r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b")
 _AWS_SECRET_RE = re.compile(r"(aws_secret_access_key\s*[:=]\s*)([A-Za-z0-9/+=]{24,})", re.IGNORECASE)
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_B64_TOKEN_RE = re.compile(r"[A-Za-z0-9+/]{16,}={0,2}")
+_B64_TOKEN_RE = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
 _HEX_TOKEN_RE = re.compile(r"\b(?:[0-9a-fA-F]{2}){12,}\b")
 _COMMENT_RE = re.compile(r"<!--(.*?)-->|/\*(.*?)\*/", re.DOTALL)
 
@@ -43,8 +43,14 @@ def _decode_once(text: str) -> list[tuple[str, str]]:
     for match in _B64_TOKEN_RE.findall(text):
         padded = match + "=" * ((4 - len(match) % 4) % 4)
         try:
-            decoded = base64.b64decode(padded, validate=False).decode("utf-8")
-            if decoded.isprintable() and len(decoded) >= 8:
+            raw_bytes = (
+                base64.urlsafe_b64decode(padded)
+                if ("-" in match or "_" in match)
+                else base64.b64decode(padded, validate=False)
+            )
+            decoded = raw_bytes.decode("utf-8", errors="ignore")
+            printable_ratio = sum(ch.isprintable() for ch in decoded) / max(len(decoded), 1)
+            if len(decoded) >= 8 and printable_ratio >= 0.9:
                 views.append(("BASE64_DECODED", decoded))
         except Exception:
             continue

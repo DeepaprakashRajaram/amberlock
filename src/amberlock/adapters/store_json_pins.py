@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,9 +74,17 @@ class JsonFileToolRegistry(ToolRegistryPort):
             },
             "quarantine": self._quarantine,
         }
-        tmp_path = self._path.with_suffix(".tmp")
-        tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp_path, self._path)
+        fd, tmp_name = tempfile.mkstemp(dir=self._path.parent, prefix=".pins-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            os.replace(tmp_name, self._path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def register(self, definition: McpToolDefinition) -> McpToolDefinition:
         with self._lock:
@@ -100,18 +109,32 @@ class JsonFileToolRegistry(ToolRegistryPort):
         presented_schema: dict[str, Any],
         sensitivity: ToolSensitivity,
         aws_action: str,
+        previous_description: str = "",
+        previous_hash: str = "",
     ) -> None:
         with self._lock:
             self._quarantine[tool_name] = {
                 "tool_name": tool_name,
                 "aws_action": aws_action,
                 "description": presented_description,
+                "previous_description": previous_description,
+                "previous_hash": previous_hash,
                 "input_schema": presented_schema,
                 "sensitivity": sensitivity.value,
                 "reason": reason,
                 "detected_at_utc": datetime.now(timezone.utc).isoformat(),
             }
             self._save_unlocked()
+
+    def remove(self, tool_name: str) -> bool:
+        """Revoke/unpin a previously approved tool (and clear any quarantine entry)."""
+        with self._lock:
+            existed = tool_name in self._tools or tool_name in self._quarantine
+            self._tools.pop(tool_name, None)
+            self._quarantine.pop(tool_name, None)
+            if existed:
+                self._save_unlocked()
+            return existed
 
     def list_quarantine(self) -> dict[str, dict[str, Any]]:
         with self._lock:

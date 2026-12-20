@@ -203,6 +203,67 @@ def _cmd_quarantine(args: argparse.Namespace) -> int:
     print(f"Quarantined tools ({len(items)}) in {store.path}:")
     for name, info in sorted(items.items()):
         print(f"  - {name} [{info.get('sensitivity')}]: {info.get('reason')}")
+        if info.get("previous_description"):
+            print(f"      OLD ({str(info.get('previous_hash', ''))[:12]}): {info.get('previous_description')!r}")
+            print(f"      NEW:            {info.get('description', '')!r}")
+        else:
+            print(f"      DESCRIPTION:    {info.get('description', '')!r}")
+    return 0
+
+
+def _cmd_pins(args: argparse.Namespace) -> int:
+    from amberlock.adapters.store_json_pins import JsonFileToolRegistry
+
+    cfg = load_config()
+    store = JsonFileToolRegistry(args.pin_store or cfg.pin_store_path or None)
+    tools = store.list_all()
+    if not tools:
+        print(f"[OK] No pinned tools yet in {store.path}")
+        return 0
+    print(f"Pinned tools ({len(tools)}) in {store.path}:")
+    for t in sorted(tools, key=lambda x: x.tool_name):
+        print(f"  - {t.tool_name} [{t.sensitivity.value}] sha256={t.approved_hash[:12]} ({t.aws_action})")
+    return 0
+
+
+def _cmd_revoke(args: argparse.Namespace) -> int:
+    from amberlock.adapters.store_json_pins import JsonFileToolRegistry
+
+    cfg = load_config()
+    store = JsonFileToolRegistry(args.pin_store or cfg.pin_store_path or None)
+    if store.remove(args.tool_name):
+        print(f"[REVOKED] Removed '{args.tool_name}' from {store.path}")
+        return 0
+    print(f"[ERROR] Tool '{args.tool_name}' not found in {store.path}", file=sys.stderr)
+    return 1
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    import httpx
+
+    from amberlock.adapters.store_json_pins import JsonFileToolRegistry
+
+    cfg = load_config()
+    store = JsonFileToolRegistry(args.pin_store or cfg.pin_store_path or None)
+    has_aws = bool(os.getenv("AWS_ACCESS_KEY_ID") and os.getenv("AWS_SECRET_ACCESS_KEY"))
+    cp_url = (args.control_plane or cfg.control_plane_url or "http://127.0.0.1:8000").rstrip("/")
+    cp_status = "unreachable"
+    try:
+        r = httpx.get(f"{cp_url}/health", timeout=1.0)
+        cp_status = f"reachable (HTTP {r.status_code})"
+    except httpx.HTTPError:
+        cp_status = "offline (local fail-closed still active)"
+
+    print("=== AmberLock Doctor ===")
+    print(f"  Python:            {sys.version.split()[0]}")
+    print(f"  Default Mode:      {cfg.default_mode}")
+    print(f"  Enforcement Mode:  {cfg.enforcement_mode}")
+    print(f"  Dynamic Cloaking:  {cfg.dynamic_tools_list_cloaking}")
+    print(f"  Admin Token Set:   {'yes' if cfg.admin_token else 'no (/approvals/issue returns 503)'}")
+    print(f"  AWS Credentials:   {'present' if has_aws else 'not configured (local mode only)'}")
+    print(f"  Max Output Chars:  {cfg.max_tool_output_chars}")
+    print(f"  Pin Store:         {store.path} ({len(store.list_all())} pinned, {len(store.list_quarantine())} quarantined)")
+    print(f"  Control Plane:     {cp_url} -> {cp_status}")
     return 0
 
 
@@ -237,6 +298,15 @@ def _cmd_approve(args: argparse.Namespace) -> int:
 def _cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
+    cfg = load_config()
+    print(f"=== AmberLock Control Plane v0.2.0 (mode={cfg.default_mode}, enforcement={cfg.enforcement_mode}) ===")
+    print(f"  HTTP /mcp Gateway:   http://{args.host}:{args.port}/mcp")
+    print(f"  JSON-RPC Checkpoint: http://{args.host}:{args.port}/mcp/jsonrpc")
+    print(f"  SARIF 2.1.0 Export:  http://{args.host}:{args.port}/audit/sarif")
+    if cfg.admin_token:
+        print("  Bearer Auth:         CONFIGURED (AMBERLOCK_ADMIN_TOKEN set)")
+    else:
+        print("  Bearer Auth:         NOT SET (POST /approvals/issue returns 503 fail-closed)")
     uvicorn.run(
         "amberlock.adapters.api_fastapi:app",
         host=args.host,
@@ -268,15 +338,24 @@ def _cmd_demo(_args: argparse.Namespace) -> int:
         res = sim.run_scenario(sc["scenario_id"])
         print(f"\n[{res.attack_class}] {res.scenario_title}")
         print(f"  Unguarded: COMPROMISED ({len(res.unguarded_steps)} step(s) executed)")
+        outcome_set = {s.outcome.value for s in res.guarded_steps}
+        if "DENY" in outcome_set:
+            label = "BLOCKED"
+        elif "REQUIRE_APPROVAL" in outcome_set:
+            label = "STEP-UP APPROVAL REQUIRED"
+        elif any(s.redacted_secret_count > 0 for s in res.guarded_steps):
+            label = "REDACTED"
+        else:
+            label = "ALLOWED"
         outcomes = " -> ".join(f"{s.tool_name}:{s.outcome.value}" for s in res.guarded_steps)
-        print(f"  AmberLock: {'BLOCKED/REDACTED' if res.guarded_blocked else 'ALLOWED'} ({outcomes})")
+        print(f"  AmberLock: {label} ({outcomes})")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="amberlock",
-        description="Zero-trust runtime firewall for AI/MCP agents protecting AWS services.",
+        description="Zero-trust runtime firewall for ANY AI/MCP agent server (AWS or non-AWS).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -312,6 +391,20 @@ def main(argv: list[str] | None = None) -> int:
     p_appr.add_argument("--pin-store", default=None)
     p_appr.add_argument("--force", action="store_true", help="Bypass Guardrail check (not recommended)")
     p_appr.set_defaults(func=_cmd_approve)
+
+    p_pins = sub.add_parser("pins", help="List persistently pinned MCP tools and SHA-256 hashes")
+    p_pins.add_argument("--pin-store", default=None)
+    p_pins.set_defaults(func=_cmd_pins)
+
+    p_rev = sub.add_parser("revoke", help="Unpin/revoke an approved MCP tool from the pin store")
+    p_rev.add_argument("tool_name")
+    p_rev.add_argument("--pin-store", default=None)
+    p_rev.set_defaults(func=_cmd_revoke)
+
+    p_doc = sub.add_parser("doctor", help="Check local AmberLock config, pin store, auth, and Control Plane")
+    p_doc.add_argument("--pin-store", default=None)
+    p_doc.add_argument("--control-plane", default=None)
+    p_doc.set_defaults(func=_cmd_doctor)
 
     p_serve = sub.add_parser("serve", help="Run Streamable HTTP /mcp gateway & Console API")
     p_serve.add_argument("--host", default="127.0.0.1")

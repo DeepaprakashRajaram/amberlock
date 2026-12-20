@@ -91,12 +91,13 @@ def _check_single_path(raw: str, workspace_root: str, blocked_patterns: tuple[st
         return False, f"Path argument '{raw}' contains forbidden directory traversal ('..')."
     low = norm.lower()
     for pat in blocked_patterns:
-        pl = pat.lower()
-        # Match ".env" only as a path component / suffix (avoid blocking "environment.md")
-        if pl == ".env":
-            if low == ".env" or low.endswith("/.env") or "/.env." in low or low.startswith(".env."):
+        pl = pat.lower().rstrip("/")
+        # Match ".env" / ".ssh" as path components so both "/home/u/.ssh" and "/home/u/.ssh/id_rsa" are blocked
+        # while avoiding false positives like "environment.md".
+        if pl in {".env", ".ssh"}:
+            if any(seg.lower() == pl or seg.lower().startswith(f"{pl}.") for seg in parts):
                 return False, f"Path argument '{raw}' targets sensitive file pattern '{pat}'."
-        elif pl in low:
+        elif pat.lower() in low:
             return False, f"Path argument '{raw}' targets sensitive file pattern '{pat}'."
     if workspace_root:
         root = Path(os.path.realpath(workspace_root))
@@ -107,6 +108,26 @@ def _check_single_path(raw: str, workspace_root: str, blocked_patterns: tuple[st
         except ValueError:
             return False, f"Path argument '{raw}' escapes configured workspace_root '{root}'."
     return True, "ok"
+
+
+def _parse_host_ip(host: str):
+    """Parse standard, IPv4-mapped IPv6, decimal, hex, or octal IPv4 hostnames."""
+    import ipaddress
+    import socket
+
+    clean = host.strip("[]")
+    try:
+        ip = ipaddress.ip_address(clean)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        return ip
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(clean)
+        return ipaddress.IPv4Address(packed)
+    except OSError:
+        return None
 
 
 def _check_single_url(raw: str) -> tuple[bool, str]:
@@ -121,6 +142,44 @@ def _check_single_url(raw: str) -> tuple[bool, str]:
     host = (parsed.hostname or "").lower().rstrip(".")
     if host in _BLOCKED_SSRF_HOSTS:
         return False, f"URL argument '{raw}' targets blocked cloud metadata/SSRF host '{host}'."
+    ip = _parse_host_ip(host)
+    if ip is not None and (str(ip) in _BLOCKED_SSRF_HOSTS or ip.is_link_local):
+        return False, f"URL argument '{raw}' resolves to blocked metadata/link-local IP '{ip}'."
+    return True, "ok"
+
+
+def _walk_and_validate_args(
+    obj: Any,
+    parent_key: str,
+    workspace_root: str,
+    blocked_patterns: tuple[str, ...],
+    depth: int = 0,
+) -> tuple[bool, str]:
+    if depth > 8:
+        return False, "Argument nesting depth exceeds safety limit (8)."
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            ok, reason = _walk_and_validate_args(value, str(key), workspace_root, blocked_patterns, depth + 1)
+            if not ok:
+                return False, reason
+        return True, "ok"
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            ok, reason = _walk_and_validate_args(item, parent_key, workspace_root, blocked_patterns, depth + 1)
+            if not ok:
+                return False, reason
+        return True, "ok"
+    if isinstance(obj, str) and obj.strip():
+        klow = parent_key.lower()
+        vstrip = obj.strip()
+        is_url_key = any(h in klow for h in _URL_KEY_HINTS)
+        is_path_key = any(h in klow for h in _PATH_KEY_HINTS)
+        if "://" in vstrip and (is_url_key or is_path_key):
+            if vstrip.lower().startswith("file://"):
+                return _check_single_path(vstrip, workspace_root, blocked_patterns)
+            return _check_single_url(vstrip)
+        if is_path_key or is_url_key:
+            return _check_single_path(vstrip, workspace_root, blocked_patterns)
     return True, "ok"
 
 
@@ -129,26 +188,8 @@ def validate_path_and_url_args(
     workspace_root: str = "",
     blocked_patterns: tuple[str, ...] = _DEFAULT_SENSITIVE_PATHS,
 ) -> tuple[bool, str]:
-    """Generic Gate 1B scoping for non-AWS MCP tools: blocks path traversal, sensitive files & SSRF."""
-    for key, value in arguments.items():
-        if not isinstance(value, str) or not value.strip():
-            continue
-        klow = key.lower()
-        vstrip = value.strip()
-        if any(h in klow for h in _URL_KEY_HINTS) and "://" in vstrip:
-            if vstrip.lower().startswith("file://"):
-                ok, reason = _check_single_path(vstrip, workspace_root, blocked_patterns)
-                if not ok:
-                    return False, reason
-            else:
-                ok, reason = _check_single_url(vstrip)
-                if not ok:
-                    return False, reason
-        elif any(h in klow for h in _PATH_KEY_HINTS):
-            ok, reason = _check_single_path(vstrip, workspace_root, blocked_patterns)
-            if not ok:
-                return False, reason
-    return True, "ok"
+    """Generic Gate 1B scoping (recursive) for non-AWS MCP tools: paths, traversal & SSRF."""
+    return _walk_and_validate_args(arguments, "", workspace_root, blocked_patterns, depth=0)
 
 
 def _sha256(value: str) -> str:

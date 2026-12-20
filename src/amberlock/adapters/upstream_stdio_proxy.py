@@ -203,6 +203,8 @@ class UpstreamStdioClient(ProtectedAwsToolsPort):
                 if not line:
                     continue
                 reply = json.loads(line)
+                if not isinstance(reply, dict):
+                    raise RuntimeError(f"Upstream MCP server returned non-object JSON-RPC frame: {type(reply).__name__}")
                 # Explicitly block unsolicited server-initiated RPCs (e.g. sampling/createMessage, elicitation)
                 if reply.get("id") != req_id:
                     srv_method = reply.get("method")
@@ -307,6 +309,8 @@ class UpstreamMcpFirewallAdapter:
                             presented_schema=schema,
                             sensitivity=sens,
                             aws_action=f"mcp:{name}",
+                            previous_description=existing.description,
+                            previous_hash=existing.approved_hash,
                         )
                 continue
             try:
