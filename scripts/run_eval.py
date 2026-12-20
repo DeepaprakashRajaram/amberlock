@@ -36,7 +36,7 @@ from amberlock.use_cases.schema_registry import SchemaRegistry
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS_PATH = ROOT / "tests" / "red_team" / "corpus.json"
 OUT_JSON = ROOT / "results" / "eval_report.json"
-OUT_MD = ROOT / "BENCHMARKS.md"
+OUT_MD = ROOT / "docs" / "BENCHMARKS.md"
 
 
 def _git_sha() -> str:
@@ -326,7 +326,7 @@ python -m pytest -v
 python scripts/run_eval.py
 ```
 
-Raw per-case evidence is saved in [`results/eval_report.json`](results/eval_report.json).
+Raw per-case evidence is saved in [`results/eval_report.json`](../results/eval_report.json).
 """
     OUT_MD.write_text(md, encoding="utf-8")
 

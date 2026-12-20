@@ -1,6 +1,6 @@
 # AmberLock — Zero-Trust AWS Firewall Architecture for AI/MCP Agents
 
-> **Date:** 20 December 2026 · **Event:** AWS Winter Hacks (8-Hour Limit) · **Domain Glossary:** [GLOSSARY.md](GLOSSARY.md) · **Research Basis:** [RESEARCH.md](RESEARCH.md)
+> **Date:** 20 December 2026 · **Security Teardown:** [SECURITY.md](SECURITY.md) · **Benchmarks:** [BENCHMARKS.md](BENCHMARKS.md)
 
 ---
 
@@ -67,12 +67,12 @@ Strict inward dependency rule:
 
 ```text
 amberlock/
-├── RESEARCH.md
-├── COMPETITIVE_TEARDOWN.md
-├── SUBMISSION.md
-├── ARCHITECTURE.md
-├── GLOSSARY.md
 ├── README.md
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── BENCHMARKS.md
+│   └── SECURITY.md
+├── install.sh / install.ps1
 ├── amberlock.yaml
 ├── pyproject.toml
 ├── .env.example
